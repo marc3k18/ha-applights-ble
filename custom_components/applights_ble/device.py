@@ -1,0 +1,260 @@
+"""Bluetooth connection to one AppLights controller, held open briefly between commands."""
+
+import asyncio
+from collections.abc import Callable
+import contextlib
+from dataclasses import dataclass
+from datetime import datetime
+import logging
+
+from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from homeassistant.components import bluetooth
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
+
+from .const import IDLE_HOLD, PROGRAM_NAMES, PROGRAM_OFF, PROGRAM_ON
+from .protocol import (
+    LOGIN_ACCEPTED,
+    LOGIN_REJECTED,
+    NOTIFY_UUIDS,
+    WRITE_UUID,
+    challenge_from_manufacturer_data,
+    login_payload,
+    program_payload,
+    transform,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+LOGIN_TIMEOUT = 5
+CONNECT_TIMEOUT = 25
+
+RESULT_RECEIVED = "received"
+RESULT_REJECTED = "rejected"
+RESULT_ERROR = "error"
+
+
+class AppLightsError(Exception):
+    """Connection or write failure."""
+
+
+class AppLightsAuthError(AppLightsError):
+    """The controller rejected the password."""
+
+
+@dataclass(frozen=True)
+class CommandStatus:
+    """Outcome of the last command, exposed by the last command sensor."""
+
+    result: str | None = None
+    command: str | None = None
+    error: str | None = None
+    when: datetime | None = None
+
+
+class AppLightsDevice:
+    """One AppLights controller reached through Home Assistant's Bluetooth stack."""
+
+    def __init__(self, hass: HomeAssistant, address: str, password: str) -> None:
+        self.hass = hass
+        self.address = address.upper()
+        self.password = password
+        self.status = CommandStatus()
+        self.connection_ok: bool | None = None
+        self._client: BleakClientWithServiceCache | None = None
+        self._challenge: int | None = None
+        self._lock = asyncio.Lock()
+        self._cancel_idle_timer: CALLBACK_TYPE | None = None
+        self._login_future: asyncio.Future[bytes] | None = None
+        self._listeners: list[Callable[[], None]] = []
+        self._unavailable_logged = False
+        self._last_snapshot: tuple[bool, int | None] | None = None
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    @callback
+    def async_notify_listeners(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def async_refresh(self) -> None:
+        """Write state only when presence or signal changed."""
+        snapshot = (self.advertising, self.rssi)
+        if snapshot != self._last_snapshot:
+            self._last_snapshot = snapshot
+            self.async_notify_listeners()
+
+    @callback
+    def async_handle_advertisement(self) -> None:
+        if self._unavailable_logged:
+            self._unavailable_logged = False
+            _LOGGER.info("AppLights %s is advertising again", self.address)
+        self.async_refresh()
+
+    @callback
+    def async_handle_unavailable(self) -> None:
+        if not self._unavailable_logged:
+            self._unavailable_logged = True
+            _LOGGER.info("AppLights %s stopped advertising (unplugged or out of range)", self.address)
+        self.async_refresh()
+
+    def _service_info(self) -> bluetooth.BluetoothServiceInfoBleak | None:
+        return bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
+
+    @property
+    def advertising(self) -> bool:
+        return bluetooth.async_address_present(self.hass, self.address, connectable=True)
+
+    @property
+    def reachable(self) -> bool:
+        return self.advertising and self.connection_ok is not False
+
+    @property
+    def rssi(self) -> int | None:
+        info = self._service_info()
+        return None if info is None else info.rssi
+
+    async def turn_on(self) -> None:
+        await self.send_program(PROGRAM_ON, "ON")
+
+    async def turn_off(self) -> None:
+        await self.send_program(PROGRAM_OFF, "OFF")
+
+    async def send_program(self, program: int, label: str | None = None) -> None:
+        label = label or PROGRAM_NAMES.get(program, f"0x{program:02X}")
+        payload = program_payload(program)
+        async with self._lock:
+            try:
+                client = await self._ensure_session()
+                await client.write_gatt_char(
+                    WRITE_UUID, transform(payload, self.address, self._challenge), response=True
+                )
+            except AppLightsAuthError as err:
+                await self._drop_connection()
+                self._record(RESULT_REJECTED, label, str(err))
+                raise
+            except (AppLightsError, BleakError, TimeoutError) as err:
+                await self._drop_connection()
+                self.connection_ok = False
+                message = str(err) or type(err).__name__
+                self._record(RESULT_ERROR, label, message)
+                raise AppLightsError(message) from err
+            self.connection_ok = True
+            self._record(RESULT_RECEIVED, label, None)
+            self._schedule_idle()
+
+    async def verify_login(self) -> None:
+        """Connect and log in once, then disconnect (used by the config flow)."""
+        async with self._lock:
+            try:
+                await self._ensure_session()
+            finally:
+                await self._drop_connection()
+
+    async def async_shutdown(self) -> None:
+        async with self._lock:
+            await self._drop_connection()
+
+    @callback
+    def _record(self, result: str, command: str, error: str | None) -> None:
+        self.status = CommandStatus(result=result, command=command, error=error, when=dt_util.utcnow())
+        if error:
+            _LOGGER.warning("AppLights %s: %s (%s)", self.address, error, command)
+        self.async_notify_listeners()
+
+    def _ble_device(self) -> BLEDevice:
+        device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
+        if device is None:
+            raise AppLightsError("Controller is not advertising or is out of range")
+        return device
+
+    async def _ensure_session(self) -> BleakClientWithServiceCache:
+        if self._client is not None and self._client.is_connected:
+            self._cancel_idle()
+            return self._client
+        await self._drop_connection()
+        # Mode 3 controllers expect the anti-replay byte from their latest advertisement.
+        info = self._service_info()
+        challenge = (
+            None if info is None else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
+        )
+        try:
+            client = await asyncio.wait_for(
+                establish_connection(
+                    BleakClientWithServiceCache,
+                    self._ble_device(),
+                    self.address,
+                    disconnected_callback=self._on_disconnect,
+                    max_attempts=3,
+                ),
+                CONNECT_TIMEOUT,
+            )
+        except TimeoutError as err:
+            raise AppLightsError("Connection timed out") from err
+        try:
+            await self._async_login(client, challenge)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+        self._client = client
+        self._challenge = challenge
+        return client
+
+    async def _async_login(self, client: BleakClientWithServiceCache, challenge: int | None) -> None:
+        self._challenge = challenge
+        self._login_future = asyncio.get_running_loop().create_future()
+        for uuid in NOTIFY_UUIDS:
+            char = client.services.get_characteristic(uuid)
+            if char is not None and "notify" in char.properties:
+                await client.start_notify(char, self._on_notification)
+        login = transform(login_payload(self.password), self.address, challenge)
+        await client.write_gatt_char(WRITE_UUID, login, response=True)
+        try:
+            answer = await asyncio.wait_for(self._login_future, LOGIN_TIMEOUT)
+        except TimeoutError as err:
+            raise AppLightsError("No answer to the login") from err
+        if answer[:2] == LOGIN_REJECTED:
+            raise AppLightsAuthError("Password rejected by the controller")
+        if answer[:2] != LOGIN_ACCEPTED:
+            raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")
+
+    def _on_notification(self, _char: object, data: bytearray) -> None:
+        decoded = transform(bytes(data), self.address, self._challenge)
+        if decoded[:1] == b"\x37" and self._login_future is not None and not self._login_future.done():
+            self._login_future.set_result(decoded)
+
+    def _on_disconnect(self, client: object) -> None:
+        if self._client is client:
+            self._client = None
+            self._cancel_idle()
+
+    def _schedule_idle(self) -> None:
+        self._cancel_idle()
+        self._cancel_idle_timer = async_call_later(self.hass, IDLE_HOLD, self._async_idle_timeout)
+
+    async def _async_idle_timeout(self, _now: datetime) -> None:
+        self._cancel_idle_timer = None
+        async with self._lock:
+            if self._cancel_idle_timer is None:
+                await self._drop_connection()
+
+    def _cancel_idle(self) -> None:
+        if self._cancel_idle_timer is not None:
+            self._cancel_idle_timer()
+            self._cancel_idle_timer = None
+
+    async def _drop_connection(self) -> None:
+        self._cancel_idle()
+        client, self._client = self._client, None
+        self._challenge = None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.disconnect()

@@ -1,0 +1,105 @@
+"""Sensors: last command, signal strength (%) and RSSI (dBm)."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import PERCENTAGE, SIGNAL_STRENGTH_DECIBELS_MILLIWATT, EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from . import AppLightsConfigEntry
+from .device import RESULT_ERROR, RESULT_RECEIVED, RESULT_REJECTED, AppLightsDevice
+from .entity import AppLightsEntity
+
+PARALLEL_UPDATES = 0
+
+COMMAND_RESULTS = [RESULT_RECEIVED, RESULT_REJECTED, RESULT_ERROR]
+
+
+def rssi_to_percent(rssi: int | None) -> int | None:
+    """Map -100 dBm or less to 0 % and -50 dBm or more to 100 %."""
+    if rssi is None:
+        return None
+    return max(0, min(100, 2 * (rssi + 100)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppLightsSensorDescription(SensorEntityDescription):
+    value_fn: Callable[[AppLightsDevice], Any]
+    attrs_fn: Callable[[AppLightsDevice], dict[str, Any]] | None = None
+
+
+def _last_command_attrs(device: AppLightsDevice) -> dict[str, Any]:
+    status = device.status
+    return {"command": status.command, "error": status.error}
+
+
+SENSORS: tuple[AppLightsSensorDescription, ...] = (
+    AppLightsSensorDescription(
+        key="last_command",
+        translation_key="last_command",
+        device_class=SensorDeviceClass.ENUM,
+        options=COMMAND_RESULTS,
+        value_fn=lambda device: device.status.result,
+        attrs_fn=_last_command_attrs,
+    ),
+    AppLightsSensorDescription(
+        key="last_command_time",
+        translation_key="last_command_time",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda device: device.status.when,
+    ),
+    AppLightsSensorDescription(
+        key="signal",
+        translation_key="signal",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda device: rssi_to_percent(device.rssi) if device.advertising else None,
+    ),
+    AppLightsSensorDescription(
+        key="rssi",
+        translation_key="rssi",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda device: device.rssi if device.advertising else None,
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: AppLightsConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    async_add_entities(AppLightsSensor(entry.runtime_data, description) for description in SENSORS)
+
+
+class AppLightsSensor(AppLightsEntity, SensorEntity):
+    entity_description: AppLightsSensorDescription
+
+    def __init__(self, device: AppLightsDevice, description: AppLightsSensorDescription) -> None:
+        super().__init__(device, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> str | int | datetime | None:
+        return self.entity_description.value_fn(self._device)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.attrs_fn is None:
+            return None
+        return self.entity_description.attrs_fn(self._device)
