@@ -1,0 +1,95 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add an AppLights controller",
+        "description": "Close the AppLights phone app before continuing.",
+        "data": {
+          "address": "Controller",
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The factory password is 000000."
+        }
+      },
+      "bluetooth_confirm": {
+        "title": "{name}",
+        "description": "Close the AppLights phone app, then confirm the controller password.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The factory password is 000000."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Password rejected",
+        "description": "{name} rejected the saved password. Enter the controller's current password.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the controller. Check that it is powered, in range and that the phone app is closed.",
+      "invalid_auth": "Password rejected by the controller.",
+      "unknown": "Unexpected error.",
+      "invalid_password": "The password must be 1 to 8 characters long."
+    },
+    "abort": {
+      "already_configured": "This controller is already configured.",
+      "no_devices_found": "No AppLights controller found in range.",
+      "not_supported": "This device is not a supported AppLights controller.",
+      "reauth_successful": "Password updated."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "reachable": {
+        "name": "Reachable"
+      }
+    },
+    "sensor": {
+      "last_command": {
+        "name": "Last command",
+        "state": {
+          "received": "Received",
+          "rejected": "Rejected",
+          "error": "Error"
+        },
+        "state_attributes": {
+          "command": {
+            "name": "Command"
+          },
+          "error": {
+            "name": "Error"
+          }
+        }
+      },
+      "last_command_time": {
+        "name": "Last command time"
+      },
+      "signal": {
+        "name": "Signal strength"
+      },
+      "rssi": {
+        "name": "RSSI"
+      }
+    }
+  },
+  "exceptions": {
+    "device_not_found": {
+      "message": "Controller {address} is not advertising. It may be unplugged or out of range."
+    },
+    "invalid_auth": {
+      "message": "The controller rejected the password. Update it in the integration."
+    },
+    "command_failed": {
+      "message": "The command could not be sent to the AppLights controller."
+    },
+    "invalid_effect": {
+      "message": "Unknown effect: {effect}. Pick an effect from the list."
+    }
+  }
+}
