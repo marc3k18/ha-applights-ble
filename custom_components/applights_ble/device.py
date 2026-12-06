@@ -15,7 +15,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
-from .const import IDLE_HOLD, PROGRAM_NAMES, PROGRAM_OFF, PROGRAM_ON
+from .const import DOMAIN, IDLE_HOLD, PROGRAM_NAMES, PROGRAM_OFF, PROGRAM_ON
 from .protocol import (
     LOGIN_ACCEPTED,
     LOGIN_REJECTED,
@@ -35,6 +35,12 @@ CONNECT_TIMEOUT = 25
 RESULT_RECEIVED = "received"
 RESULT_REJECTED = "rejected"
 RESULT_ERROR = "error"
+
+
+def _connect_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """One connection attempt at a time across controllers, so a group does not saturate the adapter."""
+    domain_data: dict[str, asyncio.Lock] = hass.data.setdefault(DOMAIN, {})
+    return domain_data.setdefault("connect_lock", asyncio.Lock())
 
 
 class AppLightsError(Exception):
@@ -71,6 +77,7 @@ class AppLightsDevice:
         self._login_future: asyncio.Future[bytes] | None = None
         self._listeners: list[Callable[[], None]] = []
         self._unavailable_logged = False
+        self._reused = False
         self._last_snapshot: tuple[bool, int | None] | None = None
 
     @callback
@@ -132,10 +139,14 @@ class AppLightsDevice:
         payload = program_payload(program)
         async with self._lock:
             try:
-                client = await self._ensure_session()
-                await client.write_gatt_char(
-                    WRITE_UUID, transform(payload, self.address, self._challenge), response=True
-                )
+                try:
+                    await self._async_write(payload)
+                except BleakError, TimeoutError:
+                    if not self._reused:
+                        raise
+                    # A held connection can go stale; retry once on a fresh one.
+                    await self._drop_connection()
+                    await self._async_write(payload)
             except AppLightsAuthError as err:
                 await self._drop_connection()
                 self._record(RESULT_REJECTED, label, str(err))
@@ -149,6 +160,13 @@ class AppLightsDevice:
             self.connection_ok = True
             self._record(RESULT_RECEIVED, label, None)
             self._schedule_idle()
+
+    async def _async_write(self, payload: bytes) -> None:
+        self._reused = self._client is not None and self._client.is_connected
+        client = await self._ensure_session()
+        await client.write_gatt_char(
+            WRITE_UUID, transform(payload, self.address, self._challenge), response=True
+        )
 
     async def verify_login(self) -> None:
         """Connect and log in once, then disconnect (used by the config flow)."""
@@ -185,28 +203,44 @@ class AppLightsDevice:
         challenge = (
             None if info is None else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
         )
+        async with _connect_lock(self.hass):
+            client = await self._async_connect(use_cache=True)
+            if client.services.get_characteristic(WRITE_UUID) is None:
+                _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
+                with contextlib.suppress(Exception):
+                    await client.clear_cache()
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+                client = await self._async_connect(use_cache=False)
+                if client.services.get_characteristic(WRITE_UUID) is None:
+                    with contextlib.suppress(Exception):
+                        await client.disconnect()
+                    raise AppLightsError("Write characteristic FFF1 not found on the controller")
+            try:
+                await self._async_login(client, challenge)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+                raise
+        self._client = client
+        self._challenge = challenge
+        return client
+
+    async def _async_connect(self, *, use_cache: bool) -> BleakClientWithServiceCache:
         try:
-            client = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 establish_connection(
                     BleakClientWithServiceCache,
                     self._ble_device(),
                     self.address,
                     disconnected_callback=self._on_disconnect,
                     max_attempts=3,
+                    use_services_cache=use_cache,
                 ),
                 CONNECT_TIMEOUT,
             )
         except TimeoutError as err:
             raise AppLightsError("Connection timed out") from err
-        try:
-            await self._async_login(client, challenge)
-        except BaseException:
-            with contextlib.suppress(Exception):
-                await client.disconnect()
-            raise
-        self._client = client
-        self._challenge = challenge
-        return client
 
     async def _async_login(self, client: BleakClientWithServiceCache, challenge: int | None) -> None:
         self._challenge = challenge
