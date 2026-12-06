@@ -1,0 +1,28 @@
+name: Move icons (one-shot)
+
+on:
+  push:
+    paths:
+      - .github/workflows/move-icons.yml
+
+permissions:
+  contents: write
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move icons into brand and remove this job
+        run: |
+          set -e
+          cd custom_components/applights_ble
+          mkdir -p brand
+          git mv icon.png brand/icon.png
+          git mv icon@2x.png brand/icon@2x.png
+          cd "$GITHUB_WORKSPACE"
+          git rm .github/workflows/move-icons.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Move icons into brand/"
+          git push
