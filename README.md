@@ -161,6 +161,21 @@ automation:
                 "Rainbow Wave"] | random }}
 ```
 
+Control several strings as one with a native light group (**Settings > Devices & services >
+Helpers > Create helper > Group > Light group**), or in YAML:
+
+```yaml
+light:
+  - platform: group
+    name: "AppLights All"
+    entities:
+      - light.applights_205f
+      - light.applights_175c
+      - light.applights_3207
+```
+
+The group has the same on, off, color and effect controls and forwards them to every string.
+
 Get a notification when a controller cannot be reached:
 
 ```yaml
