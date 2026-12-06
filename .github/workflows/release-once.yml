@@ -1,0 +1,45 @@
+name: Release 2026.12.0 (one-shot)
+
+on:
+  push:
+    paths:
+      - .github/workflows/release-once.yml
+
+permissions:
+  contents: write
+
+jobs:
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+
+  release:
+    needs: [hassfest, hacs]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove this job, then tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/release-once.yml
+          git commit -m "Remove the one-shot release job"
+          git push
+          gh release create 2026.12.0 --target "$(git rev-parse HEAD)" --title "2026.12.0" --notes "First release.
+
+- Local Bluetooth control of AppLights Strings controllers (model 38497), three firmware generations.
+- 140 effects from the official app, color wheel mapped to the nearest preset color.
+- Reachable, last command and signal strength sensors, diagnostics, reauthentication.
+- English and French translations."
