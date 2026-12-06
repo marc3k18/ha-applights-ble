@@ -5,7 +5,7 @@
 # AppLights Bluetooth for Home Assistant
 
 [![Validate](https://github.com/marc3k18/ha-applights-ble/actions/workflows/validate.yml/badge.svg)](https://github.com/marc3k18/ha-applights-ble/actions/workflows/validate.yml)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
+[![Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Local Bluetooth control of **AppLights** holiday light strings (Gemmy Industries, sold as
@@ -53,12 +53,21 @@ supported yet. Issues with a model number are welcome.
 
 ## Installation
 
-### HACS (recommended)
+### Marketplace (recommended)
 
-1. Open **HACS** in Home Assistant.
-2. Open the menu at the top right and choose **Custom repositories**.
-3. Add `https://github.com/marc3k18/ha-applights-ble` with the type **Integration**.
-4. Search for **AppLights Bluetooth**, download it, then restart Home Assistant.
+[![Open your Home Assistant instance and add this repository to the Marketplace.](https://img.shields.io/badge/Home_Assistant-Add_to_Marketplace-41BDF5?style=for-the-badge&logo=homeassistant&logoColor=white)](https://my.home-assistant.io/redirect/hacs_repository/?owner=marc3k18&repository=ha-applights-ble&category=integration)
+
+Select the button above, then **Install**, then restart Home Assistant.
+
+Or add it by hand:
+
+1. Go to **Settings > Marketplace**.
+2. Select **Add from link** in the upper right corner.
+3. Enter `marc3k18/ha-applights-ble`, then select **Add**.
+4. Open **AppLights Bluetooth**, select **Install**, then restart Home Assistant.
+
+On Home Assistant 2026.10, before the Marketplace existed, add the same repository as a custom
+repository of type **Integration** in HACS.
 
 ### Manual
 
@@ -230,7 +239,7 @@ pytest --cov=custom_components/applights_ble
 ruff check . && ruff format --check .
 ```
 
-Every push runs the official **hassfest** and **HACS** validators, the tests and the linter in
+Every push runs the official **hassfest** and **Marketplace** validators, the tests and the linter in
 GitHub Actions.
 
 ## License
