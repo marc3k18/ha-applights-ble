@@ -1,0 +1,17 @@
+{
+  "entity": {
+    "sensor": {
+      "last_command": {
+        "default": "mdi:message-processing-outline",
+        "state": {
+          "received": "mdi:check-circle-outline",
+          "rejected": "mdi:lock-alert-outline",
+          "error": "mdi:alert-circle-outline"
+        }
+      },
+      "signal": {
+        "default": "mdi:signal"
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ TO_REDACT = {CONF_PASSWORD}
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: AppLightsConfigEntry
 ) -> dict[str, Any]:
+    """Return diagnostics for one controller."""
     device = entry.runtime_data
     status = device.status
     return {

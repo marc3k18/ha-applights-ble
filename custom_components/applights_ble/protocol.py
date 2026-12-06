@@ -3,8 +3,6 @@
 Matches the official app (AppLights 1.8.7) and was verified on real controllers.
 """
 
-from __future__ import annotations
-
 SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
 WRITE_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
 NOTIFY_UUIDS = (
@@ -17,6 +15,7 @@ LOGIN_REJECTED = bytes([0x37, 0x5A])
 
 
 def mac_bytes(address: str) -> bytes:
+    """Return the six bytes of a Bluetooth address such as AA:BB:CC:DD:EE:FF."""
     parts = address.split(":")
     if len(parts) != 6:
         raise ValueError("Invalid Bluetooth address")
@@ -44,11 +43,13 @@ def challenge_from_manufacturer_data(manufacturer_data: dict[int, bytes], addres
 
 
 def is_applights_advertisement(manufacturer_data: dict[int, bytes], address: str) -> bool:
+    """Return True if the manufacturer data carries the AppLights marker for this address."""
     marker = advertisement_marker(address)
     return any(len(d) >= 5 and d[4] == marker for d in manufacturer_data.values())
 
 
 def transform(payload: bytes, address: str, challenge: int | None) -> bytes:
+    """Scramble or unscramble a packet (the same XOR works both ways)."""
     key = mac_bytes(address)
     if key[-1] & 1:
         key = key[::-1]
@@ -57,6 +58,7 @@ def transform(payload: bytes, address: str, challenge: int | None) -> bytes:
 
 
 def login_payload(password: str) -> bytes:
+    """Build the login packet for a 1 to 8 byte password."""
     encoded = password.encode("utf-8")
     if not 1 <= len(encoded) <= 8:
         raise ValueError("The password must be 1 to 8 bytes long")

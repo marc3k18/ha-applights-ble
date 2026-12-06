@@ -11,7 +11,7 @@ from homeassistant.components.bluetooth import (
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
-import voluptuous as vol
+import probatio
 
 from .const import DEFAULT_PASSWORD, DOMAIN
 from .device import AppLightsAuthError, AppLightsDevice, AppLightsError
@@ -24,6 +24,7 @@ PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWO
 
 
 def _is_applights(info: BluetoothServiceInfoBleak) -> bool:
+    """Return True if the advertisement comes from an AppLights controller."""
     if not info.connectable or SERVICE_UUID not in info.service_uuids:
         return False
     try:
@@ -33,6 +34,7 @@ def _is_applights(info: BluetoothServiceInfoBleak) -> bool:
 
 
 def _title(address: str) -> str:
+    """Return the default title, built from the end of the address."""
     return f"AppLights {address[-5:].replace(':', '')}"
 
 
@@ -42,10 +44,12 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def __init__(self) -> None:
+        """Initialize the flow."""
         self._discovery: BluetoothServiceInfoBleak | None = None
         self._discovered: dict[str, BluetoothServiceInfoBleak] = {}
 
     async def _async_check(self, address: str, password: str) -> dict[str, str]:
+        """Log in once with the password and return the form errors, if any."""
         if not 1 <= len(password.encode()) <= 8:
             return {CONF_PASSWORD: "invalid_password"}
         device = AppLightsDevice(self.hass, address, password)
@@ -61,6 +65,7 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def async_step_bluetooth(self, discovery_info: BluetoothServiceInfoBleak) -> ConfigFlowResult:
+        """Handle a controller found by Bluetooth discovery."""
         if not _is_applights(discovery_info):
             return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(discovery_info.address.upper())
@@ -72,6 +77,7 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_bluetooth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Ask for the password of a discovered controller."""
         if TYPE_CHECKING:
             assert self._discovery is not None
         address = self._discovery.address.upper()
@@ -85,14 +91,15 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="bluetooth_confirm",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_PASSWORD, default=DEFAULT_PASSWORD): PASSWORD_SELECTOR}
+            data_schema=probatio.Schema(
+                {probatio.Required(CONF_PASSWORD, default=DEFAULT_PASSWORD): PASSWORD_SELECTOR}
             ),
             description_placeholders={"name": _title(address)},
             errors=errors,
         )
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Pick a nearby controller and enter its password."""
         errors: dict[str, str] = {}
         if user_input is not None:
             address = user_input[CONF_ADDRESS]
@@ -115,24 +122,26 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(CONF_ADDRESS): vol.In(
+                    probatio.Required(CONF_ADDRESS): probatio.In(
                         {
                             address: f"{_title(address)} ({address}, {info.rssi} dBm)"
                             for address, info in self._discovered.items()
                         }
                     ),
-                    vol.Required(CONF_PASSWORD, default=DEFAULT_PASSWORD): PASSWORD_SELECTOR,
+                    probatio.Required(CONF_PASSWORD, default=DEFAULT_PASSWORD): PASSWORD_SELECTOR,
                 }
             ),
             errors=errors,
         )
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Start reauthentication after the controller rejected the password."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Ask for the new password."""
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -143,7 +152,7 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR}),
+            data_schema=probatio.Schema({probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR}),
             description_placeholders={"name": entry.title},
             errors=errors,
         )

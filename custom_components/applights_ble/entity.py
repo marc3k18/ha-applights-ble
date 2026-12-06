@@ -14,6 +14,7 @@ class AppLightsEntity(Entity):
     _attr_should_poll = False
 
     def __init__(self, device: AppLightsDevice, key: str) -> None:
+        """Initialize the entity and its device."""
         self._device = device
         self._attr_unique_id = f"{device.address}_{key}"
         self._attr_device_info = DeviceInfo(
@@ -25,5 +26,6 @@ class AppLightsEntity(Entity):
         )
 
     async def async_added_to_hass(self) -> None:
+        """Follow updates from the controller."""
         await super().async_added_to_hass()
         self.async_on_remove(self._device.async_add_listener(self.async_write_ha_state))

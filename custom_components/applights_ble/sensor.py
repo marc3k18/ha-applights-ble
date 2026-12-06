@@ -21,6 +21,8 @@ from .entity import AppLightsEntity
 
 PARALLEL_UPDATES = 0
 
+type SensorValue = str | int | datetime | None
+
 COMMAND_RESULTS = [RESULT_RECEIVED, RESULT_REJECTED, RESULT_ERROR]
 
 
@@ -33,11 +35,14 @@ def rssi_to_percent(rssi: int | None) -> int | None:
 
 @dataclass(frozen=True, kw_only=True)
 class AppLightsSensorDescription(SensorEntityDescription):
-    value_fn: Callable[[AppLightsDevice], Any]
+    """Describes one AppLights sensor."""
+
+    value_fn: Callable[[AppLightsDevice], SensorValue]
     attrs_fn: Callable[[AppLightsDevice], dict[str, Any]] | None = None
 
 
 def _last_command_attrs(device: AppLightsDevice) -> dict[str, Any]:
+    """Return the command and the error of the last command."""
     status = device.status
     return {"command": status.command, "error": status.error}
 
@@ -84,22 +89,28 @@ async def async_setup_entry(
     entry: AppLightsConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Add the sensors of one controller."""
     async_add_entities(AppLightsSensor(entry.runtime_data, description) for description in SENSORS)
 
 
 class AppLightsSensor(AppLightsEntity, SensorEntity):
+    """One AppLights sensor."""
+
     entity_description: AppLightsSensorDescription
 
     def __init__(self, device: AppLightsDevice, description: AppLightsSensorDescription) -> None:
+        """Initialize the sensor."""
         super().__init__(device, description.key)
         self.entity_description = description
 
     @property
-    def native_value(self) -> str | int | datetime | None:
+    def native_value(self) -> SensorValue:
+        """Return the sensor value."""
         return self.entity_description.value_fn(self._device)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the command and error attributes, if this sensor has them."""
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self._device)
