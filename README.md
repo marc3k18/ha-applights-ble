@@ -89,6 +89,11 @@ Bluetooth address). Rename it to anything you like.
 | Reachable | `binary_sensor.applights_205f_reachable` | Home Assistant still sees the controller and the last connection worked (diagnostic) |
 | RSSI | `sensor.applights_205f_rssi` | Raw signal in dBm (diagnostic, disabled by default) |
 
+`Received` means the controller acknowledged the Bluetooth write of the command. The controllers
+send no other answer to a light command (the official app gets none either), so this is the
+strongest confirmation available. Changes made from the phone app are not seen by Home Assistant,
+which is why the light uses an assumed state.
+
 The signal percentage maps -100 dBm or less to 0 % and -50 dBm or more to 100 %. It refreshes when
 the signal changes and at least every minute.
 

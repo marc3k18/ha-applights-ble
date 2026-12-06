@@ -65,6 +65,7 @@ class AppLightsDevice:
     """One AppLights controller reached through Home Assistant's Bluetooth stack."""
 
     def __init__(self, hass: HomeAssistant, address: str, password: str) -> None:
+        """Initialize the controller (no connection is made yet)."""
         self.hass = hass
         self.address = address.upper()
         self.password = password
@@ -82,11 +83,13 @@ class AppLightsDevice:
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call listener on every change; return a function that removes it."""
         self._listeners.append(listener)
         return lambda: self._listeners.remove(listener)
 
     @callback
     def async_notify_listeners(self) -> None:
+        """Tell every entity to write its state."""
         for listener in list(self._listeners):
             listener()
 
@@ -100,6 +103,7 @@ class AppLightsDevice:
 
     @callback
     def async_handle_advertisement(self) -> None:
+        """Handle a new advertisement from the controller."""
         if self._unavailable_logged:
             self._unavailable_logged = False
             _LOGGER.info("AppLights %s is advertising again", self.address)
@@ -107,34 +111,46 @@ class AppLightsDevice:
 
     @callback
     def async_handle_unavailable(self) -> None:
+        """Handle the controller no longer advertising."""
         if not self._unavailable_logged:
             self._unavailable_logged = True
             _LOGGER.info("AppLights %s stopped advertising (unplugged or out of range)", self.address)
         self.async_refresh()
 
     def _service_info(self) -> bluetooth.BluetoothServiceInfoBleak | None:
+        """Return the latest advertisement, if any."""
         return bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
 
     @property
     def advertising(self) -> bool:
+        """Return True while the controller is advertising."""
         return bluetooth.async_address_present(self.hass, self.address, connectable=True)
 
     @property
     def reachable(self) -> bool:
+        """Return True if advertising and the last connection did not fail."""
         return self.advertising and self.connection_ok is not False
 
     @property
     def rssi(self) -> int | None:
+        """Return the signal of the latest advertisement, in dBm."""
         info = self._service_info()
         return None if info is None else info.rssi
 
     async def turn_on(self) -> None:
+        """Turn the string on with its last program."""
         await self.send_program(PROGRAM_ON, "ON")
 
     async def turn_off(self) -> None:
+        """Turn the string off."""
         await self.send_program(PROGRAM_OFF, "OFF")
 
     async def send_program(self, program: int, label: str | None = None) -> None:
+        """Send a program and record the outcome.
+
+        "received" means the controller acknowledged the Bluetooth write. The
+        controller sends no other answer to a program, the official app included.
+        """
         label = label or PROGRAM_NAMES.get(program, f"0x{program:02X}")
         payload = program_payload(program)
         async with self._lock:
@@ -162,6 +178,7 @@ class AppLightsDevice:
             self._schedule_idle()
 
     async def _async_write(self, payload: bytes) -> None:
+        """Write one packet, connecting and logging in first if needed."""
         self._reused = self._client is not None and self._client.is_connected
         client = await self._ensure_session()
         await client.write_gatt_char(
@@ -177,6 +194,7 @@ class AppLightsDevice:
                 await self._drop_connection()
 
     async def async_shutdown(self) -> None:
+        """Close the connection."""
         async with self._lock:
             await self._drop_connection()
 
