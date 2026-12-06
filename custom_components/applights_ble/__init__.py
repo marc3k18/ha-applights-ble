@@ -1,0 +1,72 @@
+"""AppLights Bluetooth: local control of Gemmy AppLights holiday lights."""
+
+from datetime import datetime, timedelta
+
+from homeassistant.components import bluetooth
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.event import async_track_time_interval
+
+from .const import DOMAIN, REFRESH_INTERVAL
+from .device import AppLightsDevice
+
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.SENSOR]
+
+type AppLightsConfigEntry = ConfigEntry[AppLightsDevice]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) -> bool:
+    """Set up one AppLights controller."""
+    address: str = entry.data[CONF_ADDRESS]
+    if not bluetooth.async_ble_device_from_address(hass, address.upper(), connectable=True):
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="device_not_found",
+            translation_placeholders={"address": address},
+        )
+
+    device = AppLightsDevice(hass, address, entry.data[CONF_PASSWORD])
+    entry.runtime_data = device
+
+    @callback
+    def _async_advertisement(
+        _info: bluetooth.BluetoothServiceInfoBleak, _change: bluetooth.BluetoothChange
+    ) -> None:
+        device.async_handle_advertisement()
+
+    @callback
+    def _async_unavailable(_info: bluetooth.BluetoothServiceInfoBleak) -> None:
+        device.async_handle_unavailable()
+
+    @callback
+    def _async_tick(_now: datetime) -> None:
+        device.async_refresh()
+
+    async def _async_stop(_event: Event) -> None:
+        await device.async_shutdown()
+
+    entry.async_on_unload(
+        bluetooth.async_register_callback(
+            hass,
+            _async_advertisement,
+            bluetooth.BluetoothCallbackMatcher(address=device.address, connectable=True),
+            bluetooth.BluetoothScanningMode.ACTIVE,
+        )
+    )
+    entry.async_on_unload(
+        bluetooth.async_track_unavailable(hass, _async_unavailable, device.address, connectable=True)
+    )
+    entry.async_on_unload(async_track_time_interval(hass, _async_tick, timedelta(seconds=REFRESH_INTERVAL)))
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop))
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) -> bool:
+    """Unload the controller and close its connection."""
+    if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        await entry.runtime_data.async_shutdown()
+    return unloaded

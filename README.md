@@ -1,0 +1,218 @@
+<p align="center">
+  <img src="custom_components/applights_ble/brand/icon@2x.png" width="128" alt="AppLights Bluetooth icon">
+</p>
+
+# AppLights Bluetooth for Home Assistant
+
+[![Validate](https://github.com/marc3k18/ha-applights-ble/actions/workflows/validate.yml/badge.svg)](https://github.com/marc3k18/ha-applights-ble/actions/workflows/validate.yml)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Local Bluetooth control of **AppLights** holiday light strings (Gemmy Industries, sold as
+Home Accents Holiday Lightshow) from Home Assistant. No cloud, no phone app, no MQTT bridge.
+
+This is an independent community project. It is not affiliated with, endorsed by or supported by
+Gemmy Industries or the AppLights brand.
+
+## Supported hardware
+
+| Product | Model | Bluetooth name | Status |
+| --- | --- | --- | --- |
+| AppLights icicle string, 24 lights | 38497 (IC 7137C-38496, HVIN 38496-Canada V1) | `Applights Strings` | Tested |
+
+Three firmware generations of the same model were tested. They all work, and the integration
+detects which login method each one needs:
+
+| Firmware | Login |
+| --- | --- |
+| Oldest (only `FFF1` exposed) | Password encoded with the Bluetooth address |
+| Middle (`FFF1` and `FFF2`) | Same, plus an anti-replay byte read from the advertisement |
+| Newest (`FFF6` reads `BTM2-4`) | Password encoded with the Bluetooth address |
+
+Other AppLights "Strings" controllers that advertise as `Applights*` will most likely work.
+Other AppLights product families (spotlights, star projectors) use different menus and are not
+supported yet. Issues with a model number are welcome.
+
+## Features
+
+- Automatic Bluetooth discovery, one device per controller.
+- Works with a local Bluetooth adapter or an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy.html) with active connections.
+- Every theme and effect of the official app: **140 combinations**.
+- Color wheel support: any color is matched to the closest of the 21 preset colors, keeping the current effect.
+- Connection kept open 30 seconds after a command, so the next one is instant, then released for other devices.
+- Reachability, last command and signal strength sensors for automations and alerts.
+- Diagnostics download, with the password redacted.
+- English and French translations.
+
+### Limitations
+
+- **No brightness.** The controllers ignore the brightness command of the app.
+- **No free RGB colors.** The DIY color command of the app has no effect on these controllers.
+- **Assumed state.** The controllers never report what they display. Home Assistant shows the last
+  command it sent. Changes made with the phone app or the controller button are not seen.
+
+## Installation
+
+### HACS (recommended)
+
+1. Open **HACS** in Home Assistant.
+2. Open the menu at the top right and choose **Custom repositories**.
+3. Add `https://github.com/marc3k18/ha-applights-ble` with the type **Integration**.
+4. Search for **AppLights Bluetooth**, download it, then restart Home Assistant.
+
+### Manual
+
+1. Download the latest release.
+2. Copy `custom_components/applights_ble` into the `custom_components` folder of your Home Assistant configuration.
+3. Restart Home Assistant.
+
+## Setup
+
+1. Plug in the lights and **close the AppLights app** on your phone. A controller accepts one connection at a time.
+2. Home Assistant shows a discovered **AppLights** device under **Settings > Devices & services**.
+   You can also use **Add integration > AppLights Bluetooth**.
+3. Enter the controller password. The factory password is `000000`.
+
+If the password is changed later in the phone app, Home Assistant asks for the new one.
+
+## Entities
+
+Each controller becomes one device named `AppLights XXXX` (the last four characters of its
+Bluetooth address). Rename it to anything you like.
+
+| Entity | Example ID | Description |
+| --- | --- | --- |
+| Light | `light.applights_205f` | On, off, color and effect |
+| Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password) or `Error`, with the command and the error as attributes |
+| Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
+| Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % (diagnostic) |
+| Reachable | `binary_sensor.applights_205f_reachable` | Home Assistant still sees the controller and the last connection worked (diagnostic) |
+| RSSI | `sensor.applights_205f_rssi` | Raw signal in dBm (diagnostic, disabled by default) |
+
+The signal percentage maps -100 dBm or less to 0 % and -50 dBm or more to 100 %. It refreshes when
+the signal changes and at least every minute.
+
+Home Assistant marks a Bluetooth device as gone after a few minutes without advertisements. At
+that point the light becomes unavailable, Reachable turns off, and a line is written to the log.
+Another line is logged when the controller comes back.
+
+## Effects
+
+Pick an effect from the light's **Effect** list. Choosing an effect turns the light on.
+
+- **Specials:** `Christmas LightShow`, `Rainbow Wave`
+- **Colors**, each with `Steady`, `Glimmer`, `Sparkle` and `Starry Night`:
+  Multi, Pure White, Warm White, Polar White, Soft White, Antique White, Incandescent White,
+  Gold, Red, Orange, Golden Yellow, Acid Yellow, Chartreuse, Green, Mint, Turquoise, Blue,
+  Royal Blue, Lavender, Pink, Fuchsia, Purple
+- **Themes**, each with `Steady`, `Glimmer`, `Sparkle`, `Starry Night` and `LightShow`:
+  Valentine, St. Patrick's Day, Mardi Gras, Easter, Independence Day, Halloween, Thanksgiving,
+  Red & White, Red & Green, White & Blue
+
+Effect names are written `Theme : Effect`, for example `Halloween : Sparkle` or `Royal Blue : Starry Night`.
+
+## Examples
+
+Turn the lights on with a theme at sunset:
+
+```yaml
+automation:
+  - alias: "Icicles on at sunset"
+    triggers:
+      - trigger: sun
+        event: sunset
+    actions:
+      - action: light.turn_on
+        target:
+          entity_id: light.applights_205f
+        data:
+          effect: "Red & Green : Starry Night"
+```
+
+Pick a color from the color wheel (the closest preset is used, here `Blue`):
+
+```yaml
+action: light.turn_on
+target:
+  entity_id: light.applights_205f
+data:
+  hs_color: [240, 100]
+```
+
+Change the theme every 5 minutes:
+
+```yaml
+automation:
+  - alias: "Icicles theme rotation"
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+    conditions:
+      - condition: state
+        entity_id: light.applights_205f
+        state: "on"
+    actions:
+      - action: light.turn_on
+        target:
+          entity_id: light.applights_205f
+        data:
+          effect: >
+            {{ ["Christmas LightShow", "Red & Green : Sparkle", "White & Blue : Glimmer",
+                "Rainbow Wave"] | random }}
+```
+
+Get a notification when a controller cannot be reached:
+
+```yaml
+automation:
+  - alias: "Icicles unreachable"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.applights_205f_reachable
+        to: "off"
+        for: "00:10:00"
+    actions:
+      - action: notify.notify
+        data:
+          message: "The icicle lights are not reachable over Bluetooth."
+```
+
+## Troubleshooting
+
+- **The device is not discovered.** Check that the lights are plugged in and that a Bluetooth
+  adapter or proxy is within range. The controller only advertises when no phone is connected.
+- **Commands fail or the signal is low.** Move the adapter or an ESPHome Bluetooth proxy closer.
+  A signal below about 30 % is unreliable.
+- **"Password rejected".** Enter the password set in the phone app. A controller reset puts it back to `000000`.
+- **Debug logs.** Add this to `configuration.yaml`:
+
+  ```yaml
+  logger:
+    logs:
+      custom_components.applights_ble: debug
+  ```
+
+## How it works
+
+The controllers expose a Bluetooth service `FFF0`. The integration logs in on `FFF1`, reads the
+answer on `FFF1` or `FFF7`, then writes a four byte program command. Packets are XOR encoded with
+the Bluetooth address and, on some firmware, an anti-replay byte taken from the advertisement.
+The program table follows the two wheels of the official app menu. All of it was checked against
+real controllers.
+
+## Development
+
+```sh
+python3.14 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest --cov=custom_components/applights_ble
+ruff check . && ruff format --check .
+```
+
+Every push runs the official **hassfest** and **HACS** validators, the tests and the linter in
+GitHub Actions.
+
+## License
+
+[MIT](LICENSE). AppLights and Gemmy are trademarks of their respective owners. The icon is original artwork.
