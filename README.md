@@ -170,7 +170,7 @@ light:
     name: "AppLights All"
     entities:
       - light.applights_205f
-      - light.applights_175c
+      - light.applights_17c6
       - light.applights_3207
 ```
 
