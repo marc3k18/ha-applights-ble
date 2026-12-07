@@ -9,7 +9,11 @@ import logging
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
@@ -38,6 +42,7 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT = 5
+LOGIN_RETRY_DELAY = 1.0
 CONNECT_TIMEOUT = 25
 
 RESULT_RECEIVED = "received"
@@ -57,6 +62,10 @@ class AppLightsError(Exception):
 
 class AppLightsAuthError(AppLightsError):
     """The controller rejected the password."""
+
+
+class AppLightsLoginTimeout(AppLightsError):
+    """The controller accepted the connection but never answered the login."""
 
 
 @dataclass(frozen=True)
@@ -196,6 +205,12 @@ class AppLightsDevice:
             try:
                 try:
                     await self._async_write(build)
+                except AppLightsLoginTimeout:
+                    # Some controllers sometimes ignore a login; a new connection gets an answer.
+                    _LOGGER.debug("AppLights %s: no answer to the login, reconnecting once", self.address)
+                    await self._drop_connection()
+                    await asyncio.sleep(LOGIN_RETRY_DELAY)
+                    await self._async_write(build)
                 except BleakError, TimeoutError:
                     if not self._reused:
                         raise
@@ -263,6 +278,11 @@ class AppLightsDevice:
             None if info is None else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
         )
         async with _connect_lock(self.hass):
+            # A link the adapter kept from an earlier session would be reused and never answer the login.
+            try:
+                await close_stale_connections_by_address(self.address)
+            except Exception:
+                _LOGGER.debug("AppLights %s: could not close stale connections", self.address, exc_info=True)
             client = await self._async_connect(use_cache=True)
             if client.services.get_characteristic(WRITE_UUID) is None:
                 _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
@@ -331,7 +351,7 @@ class AppLightsDevice:
         try:
             answer = await asyncio.wait_for(self._login_future, LOGIN_TIMEOUT)
         except TimeoutError as err:
-            raise AppLightsError("No answer to the login") from err
+            raise AppLightsLoginTimeout("No answer to the login") from err
         if self.plain:
             if answer[:2] != PLAIN_LOGIN_ACCEPTED:
                 raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")

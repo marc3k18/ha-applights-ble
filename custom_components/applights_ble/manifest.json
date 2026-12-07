@@ -88,5 +88,5 @@
   "iot_class": "assumed_state",
   "issue_tracker": "https://github.com/marc3k18/ha-applights-ble/issues",
   "requirements": [],
-  "version": "2026.12.3"
+  "version": "2026.12.4"
 }
