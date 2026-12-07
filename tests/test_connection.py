@@ -168,3 +168,18 @@ async def test_unanswered_login_twice_is_an_error(
     assert hass.states.get(LAST).state == "error"
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
     assert len(logins) == 2
+
+
+async def test_stale_adapter_links_are_closed_before_connecting(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    mock_client.close_stale.assert_awaited_with(ADDRESS)
+
+
+async def test_stale_link_cleanup_failure_is_ignored(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    mock_client.close_stale.side_effect = BleakError("dbus")
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert hass.states.get(LAST).state == "received"

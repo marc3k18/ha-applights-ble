@@ -9,7 +9,11 @@ import logging
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
@@ -274,6 +278,11 @@ class AppLightsDevice:
             None if info is None else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
         )
         async with _connect_lock(self.hass):
+            # A link the adapter kept from an earlier session would be reused and never answer the login.
+            try:
+                await close_stale_connections_by_address(self.address)
+            except Exception:
+                _LOGGER.debug("AppLights %s: could not close stale connections", self.address, exc_info=True)
             client = await self._async_connect(use_cache=True)
             if client.services.get_characteristic(WRITE_UUID) is None:
                 _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
