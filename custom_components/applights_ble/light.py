@@ -1,9 +1,10 @@
-"""AppLights light: on/off, nearest preset color and the 140 effects of the app."""
+"""AppLights light: on/off, the effect menu of each product, preset colors and brightness."""
 
 from collections.abc import Awaitable
 from typing import Any
 
 from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
     ATTR_EFFECT,
     ATTR_HS_COLOR,
     ColorMode,
@@ -18,7 +19,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import color as color_util
 
 from . import AppLightsConfigEntry
-from .const import COLOR_EFFECTS, COLORS, DOMAIN, EFFECTS
+from .const import COLOR_EFFECTS, COLORS, DOMAIN, EFFECTS as STRINGS_EFFECTS
 from .device import AppLightsAuthError, AppLightsDevice, AppLightsError
 from .entity import AppLightsEntity
 
@@ -56,16 +57,26 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
 
     _attr_name = None
     _attr_assumed_state = True
-    _attr_color_mode = ColorMode.HS
-    _attr_supported_color_modes = {ColorMode.HS}
     _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_effect_list = list(EFFECTS)
 
     def __init__(self, device: AppLightsDevice) -> None:
         """Initialize the light."""
         super().__init__(device, "light")
         self._attr_is_on = None
         self._attr_effect = None
+        self._effects = device.product.effects
+        self._attr_effect_list = list(self._effects)
+        # The color wheel maps to the preset colors of the Strings menu only.
+        self._color_wheel = set(self._effects) == set(STRINGS_EFFECTS)
+        if self._color_wheel:
+            mode = ColorMode.HS
+        elif device.product.brightness:
+            mode = ColorMode.BRIGHTNESS
+        else:
+            mode = ColorMode.ONOFF
+        self._attr_color_mode = mode
+        self._attr_supported_color_modes = {mode}
+        self._attr_brightness = None
 
     @property
     def available(self) -> bool:
@@ -75,7 +86,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
     @property
     def hs_color(self) -> tuple[float, float] | None:
         """Return the approximate color of the current effect."""
-        if self._attr_effect is None:
+        if not self._color_wheel or self._attr_effect is None:
             return None
         theme, _ = _split(self._attr_effect)
         rgb = dict(COLORS).get(theme)
@@ -87,27 +98,35 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         if (last := await self.async_get_last_state()) is not None:
             if last.state in (STATE_ON, STATE_OFF):
                 self._attr_is_on = last.state == STATE_ON
-            if last.attributes.get(ATTR_EFFECT) in EFFECTS:
+            if last.attributes.get(ATTR_EFFECT) in self._effects:
                 self._attr_effect = last.attributes[ATTR_EFFECT]
+            if self._attr_color_mode == ColorMode.BRIGHTNESS:
+                self._attr_brightness = last.attributes.get(ATTR_BRIGHTNESS)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on, or switch to the requested effect or color."""
         effect = kwargs.get(ATTR_EFFECT)
-        if effect is not None and effect not in EFFECTS:
+        if effect is not None and effect not in self._effects:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_effect",
                 translation_placeholders={"effect": str(effect)},
             )
-        if ATTR_HS_COLOR in kwargs:
+        if ATTR_HS_COLOR in kwargs and self._color_wheel:
             effect = self._effect_for_color(_nearest_color(kwargs[ATTR_HS_COLOR]), effect)
-        if effect is None:
+        brightness = kwargs.get(ATTR_BRIGHTNESS)
+        if brightness is not None and self._attr_color_mode == ColorMode.BRIGHTNESS:
+            if effect is None and self._attr_is_on is False:
+                await self._run(self._device.turn_on())
+            await self._run(self._device.set_brightness(round(brightness * 100 / 255)))
+            self._attr_brightness = brightness
+        elif effect is None:
             effect = self._attr_effect
-        if effect is None:
-            await self._run(self._device.turn_on())
-        else:
-            await self._run(self._device.send_program(EFFECTS[effect], effect))
+        if effect is not None:
+            await self._run(self._device.send_effect(effect))
             self._attr_effect = effect
+        elif brightness is None or self._attr_color_mode != ColorMode.BRIGHTNESS:
+            await self._run(self._device.turn_on())
         self._attr_is_on = True
         self.async_write_ha_state()
 

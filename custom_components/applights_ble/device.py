@@ -16,14 +16,22 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, IDLE_HOLD, PROGRAM_NAMES, PROGRAM_OFF, PROGRAM_ON
+from .products import MOTOR_OFF, MOTOR_ON, STRINGS, Effect, Product, is_lightshow_name, product_from_name
 from .protocol import (
     LOGIN_ACCEPTED,
     LOGIN_REJECTED,
     NOTIFY_UUIDS,
+    PLAIN_LOGIN,
+    PLAIN_LOGIN_ACCEPTED,
+    SECURE_MARKER,
+    VERSION_UUID,
     WRITE_UUID,
+    brightness_payload,
     challenge_from_manufacturer_data,
     login_payload,
+    plain_payload,
     program_payload,
+    speed_payload,
     transform,
 )
 
@@ -64,11 +72,15 @@ class CommandStatus:
 class AppLightsDevice:
     """One AppLights controller reached through Home Assistant's Bluetooth stack."""
 
-    def __init__(self, hass: HomeAssistant, address: str, password: str) -> None:
+    def __init__(self, hass: HomeAssistant, address: str, password: str, name: str | None = None) -> None:
         """Initialize the controller (no connection is made yet)."""
         self.hass = hass
         self.address = address.upper()
         self.password = password
+        self.name = name
+        # Unknown names keep the historical behavior: the Strings menu.
+        self.product: Product = product_from_name(name) or STRINGS
+        self.plain: bool = False
         self.status = CommandStatus()
         self.connection_ok: bool | None = None
         self._client: BleakClientWithServiceCache | None = None
@@ -145,6 +157,21 @@ class AppLightsDevice:
         """Turn the string off."""
         await self.send_program(PROGRAM_OFF, "OFF")
 
+    async def send_effect(self, name: str) -> None:
+        """Send an effect of the product menu, then the motor state it needs."""
+        effect: Effect = self.product.effects[name]
+        await self.send_program(self.product.program(effect), name)
+        if effect.motor is not None:
+            await self.send_command(MOTOR_ON if effect.motor else MOTOR_OFF, "MOTOR")
+
+    async def set_brightness(self, percent: int) -> None:
+        """Set the brightness, 11 to 100 % as in the app."""
+        await self.send_command(brightness_payload(percent), f"BRIGHTNESS {percent}")
+
+    async def set_speed(self, speed: int) -> None:
+        """Set the effect speed, 1 to 10."""
+        await self.send_command(speed_payload(speed), f"SPEED {speed}")
+
     async def send_program(self, program: int, label: str | None = None) -> None:
         """Send a program and record the outcome.
 
@@ -152,17 +179,29 @@ class AppLightsDevice:
         controller sends no other answer to a program, the official app included.
         """
         label = label or PROGRAM_NAMES.get(program, f"0x{program:02X}")
-        payload = program_payload(program)
+        await self._send(lambda: self._program_packet(program), label)
+
+    async def send_command(self, payload: bytes, label: str) -> None:
+        """Send any other command (brightness, speed, motor)."""
+        await self._send(lambda: payload, label)
+
+    def _program_packet(self, program: int) -> bytes:
+        if self.plain:
+            return plain_payload(program, single_byte=self.product.single_byte, offset=self.product.offset)
+        return program_payload(program)
+
+    async def _send(self, build: Callable[[], bytes], label: str) -> None:
+        """Write a command and record the outcome. build runs after login (mode known)."""
         async with self._lock:
             try:
                 try:
-                    await self._async_write(payload)
+                    await self._async_write(build)
                 except BleakError, TimeoutError:
                     if not self._reused:
                         raise
                     # A held connection can go stale; retry once on a fresh one.
                     await self._drop_connection()
-                    await self._async_write(payload)
+                    await self._async_write(build)
             except AppLightsAuthError as err:
                 await self._drop_connection()
                 self._record(RESULT_REJECTED, label, str(err))
@@ -177,13 +216,15 @@ class AppLightsDevice:
             self._record(RESULT_RECEIVED, label, None)
             self._schedule_idle()
 
-    async def _async_write(self, payload: bytes) -> None:
+    async def _async_write(self, build: Callable[[], bytes]) -> None:
         """Write one packet, connecting and logging in first if needed."""
         self._reused = self._client is not None and self._client.is_connected
         client = await self._ensure_session()
-        await client.write_gatt_char(
-            WRITE_UUID, transform(payload, self.address, self._challenge), response=True
-        )
+        await client.write_gatt_char(WRITE_UUID, self._encode(build()), response=True)
+
+    def _encode(self, payload: bytes) -> bytes:
+        """Scramble a packet, except in plain mode."""
+        return payload if self.plain else transform(payload, self.address, self._challenge)
 
     async def verify_login(self) -> None:
         """Connect and log in once, then disconnect (used by the config flow)."""
@@ -260,27 +301,50 @@ class AppLightsDevice:
         except TimeoutError as err:
             raise AppLightsError("Connection timed out") from err
 
+    async def _async_detect_plain(self, client: BleakClientWithServiceCache) -> bool:
+        """Older LightShow controllers whose FFF6 does not read BTM2 talk without encryption."""
+        if not is_lightshow_name(self.name):
+            return False
+        char = client.services.get_characteristic(VERSION_UUID)
+        if char is None or "read" not in char.properties:
+            return True
+        try:
+            version = bytes(await client.read_gatt_char(char))
+        except BleakError:
+            return True
+        _LOGGER.debug("AppLights %s: FFF6 reads %s", self.address, version)
+        return SECURE_MARKER not in version
+
     async def _async_login(self, client: BleakClientWithServiceCache, challenge: int | None) -> None:
         self._challenge = challenge
+        self.plain = await self._async_detect_plain(client)
         self._login_future = asyncio.get_running_loop().create_future()
         for uuid in NOTIFY_UUIDS:
             char = client.services.get_characteristic(uuid)
             if char is not None and "notify" in char.properties:
                 await client.start_notify(char, self._on_notification)
-        login = transform(login_payload(self.password), self.address, challenge)
+        if self.plain:
+            login = PLAIN_LOGIN
+        else:
+            login = transform(login_payload(self.password), self.address, challenge)
         await client.write_gatt_char(WRITE_UUID, login, response=True)
         try:
             answer = await asyncio.wait_for(self._login_future, LOGIN_TIMEOUT)
         except TimeoutError as err:
             raise AppLightsError("No answer to the login") from err
+        if self.plain:
+            if answer[:2] != PLAIN_LOGIN_ACCEPTED:
+                raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")
+            return
         if answer[:2] == LOGIN_REJECTED:
             raise AppLightsAuthError("Password rejected by the controller")
         if answer[:2] != LOGIN_ACCEPTED:
             raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")
 
     def _on_notification(self, _char: object, data: bytearray) -> None:
-        decoded = transform(bytes(data), self.address, self._challenge)
-        if decoded[:1] == b"\x37" and self._login_future is not None and not self._login_future.done():
+        decoded = bytes(data) if self.plain else transform(bytes(data), self.address, self._challenge)
+        expected = b"\xf1" if self.plain else b"\x37"
+        if decoded[:1] == expected and self._login_future is not None and not self._login_future.done():
             self._login_future.set_result(decoded)
 
     def _on_disconnect(self, client: object) -> None:

@@ -5,6 +5,7 @@ Matches the official app (AppLights 1.8.7) and was verified on real controllers.
 
 SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
 WRITE_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
+VERSION_UUID = "0000fff6-0000-1000-8000-00805f9b34fb"
 NOTIFY_UUIDS = (
     "0000fff1-0000-1000-8000-00805f9b34fb",
     "0000fff7-0000-1000-8000-00805f9b34fb",
@@ -71,3 +72,36 @@ def program_payload(program: int) -> bytes:
         raise ValueError("Program out of range")
     signed = program - 256 if program > 127 else program
     return bytes([0x67, ((signed >> 4) | 0xA0) & 0xFF, (program & 0x0F) | 0xA0, 0x00])
+
+
+# Plain mode (security mode 1 of the app): older "LightShow" controllers, no encryption.
+PLAIN_LOGIN = bytes([0xF1, 0x04]) + b"0000"
+PLAIN_LOGIN_ACCEPTED = bytes([0xF1, 0x00])
+SECURE_MARKER = b"BTM2"
+
+
+def plain_payload(program: int, *, single_byte: bool, offset: int = 97) -> bytes:
+    """Program command of the plain mode.
+
+    Products driven with the app's one byte command get the program byte alone. The others
+    get 01 followed by the menu index plus one, 00 to turn on and FF to turn off.
+    """
+    if not 0 <= program <= 255:
+        raise ValueError("Program out of range")
+    if single_byte:
+        return bytes([program])
+    if program == 0xFF:
+        return bytes([0x01, 0xFF])
+    if program == 0x60:
+        return bytes([0x01, 0x00])
+    return bytes([0x01, (program - offset + 1) & 0xFF])
+
+
+def brightness_payload(percent: int) -> bytes:
+    """Brightness of the app: 11 to 100."""
+    return bytes([0x98, max(11, min(100, percent))])
+
+
+def speed_payload(speed: int) -> bytes:
+    """Speed of the app: 1 (slow) to 10 (fast)."""
+    return bytes([0x9E, max(1, min(10, speed))])
