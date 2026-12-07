@@ -132,3 +132,39 @@ async def test_write_error_on_fresh_connection_is_not_retried(
     programs = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 4]
     assert len(programs) == 1
     assert hass.states.get(LAST).state == "error"
+
+
+async def test_unanswered_login_reconnects_once(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    original = mock_client.write_gatt_char.side_effect
+    logins = iter([None])
+
+    async def ignore_first_login(uuid, data, response=True):
+        if len(data) == 8 and next(logins, "answer") is None:
+            return
+        await original(uuid, data, response)
+
+    mock_client.write_gatt_char.side_effect = ignore_first_login
+    with (
+        patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
+        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
+    ):
+        await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert hass.states.get(LAST).state == "received"
+    assert mock_client.disconnect.call_count == 1
+
+
+async def test_unanswered_login_twice_is_an_error(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    mock_client.login_answer = None
+    with (
+        patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
+        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert hass.states.get(LAST).state == "error"
+    logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
+    assert len(logins) == 2

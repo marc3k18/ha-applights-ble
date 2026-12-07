@@ -218,6 +218,7 @@ async def test_login_failures(
     mock_client.login_answer = answer
     with (
         patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
+        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
         pytest.raises(HomeAssistantError),
     ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)

@@ -38,6 +38,7 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT = 5
+LOGIN_RETRY_DELAY = 1.0
 CONNECT_TIMEOUT = 25
 
 RESULT_RECEIVED = "received"
@@ -57,6 +58,10 @@ class AppLightsError(Exception):
 
 class AppLightsAuthError(AppLightsError):
     """The controller rejected the password."""
+
+
+class AppLightsLoginTimeout(AppLightsError):
+    """The controller accepted the connection but never answered the login."""
 
 
 @dataclass(frozen=True)
@@ -196,6 +201,12 @@ class AppLightsDevice:
             try:
                 try:
                     await self._async_write(build)
+                except AppLightsLoginTimeout:
+                    # Some controllers sometimes ignore a login; a new connection gets an answer.
+                    _LOGGER.debug("AppLights %s: no answer to the login, reconnecting once", self.address)
+                    await self._drop_connection()
+                    await asyncio.sleep(LOGIN_RETRY_DELAY)
+                    await self._async_write(build)
                 except BleakError, TimeoutError:
                     if not self._reused:
                         raise
@@ -331,7 +342,7 @@ class AppLightsDevice:
         try:
             answer = await asyncio.wait_for(self._login_future, LOGIN_TIMEOUT)
         except TimeoutError as err:
-            raise AppLightsError("No answer to the login") from err
+            raise AppLightsLoginTimeout("No answer to the login") from err
         if self.plain:
             if answer[:2] != PLAIN_LOGIN_ACCEPTED:
                 raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")
