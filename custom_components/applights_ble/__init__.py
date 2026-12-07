@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import CONF_ADDRESS, CONF_NAME, CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.event import async_track_time_interval
@@ -12,7 +12,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from .const import DOMAIN, REFRESH_INTERVAL
 from .device import AppLightsDevice
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.NUMBER, Platform.SENSOR]
 
 type AppLightsConfigEntry = ConfigEntry[AppLightsDevice]
 
@@ -27,7 +27,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) ->
             translation_placeholders={"address": address},
         )
 
-    device = AppLightsDevice(hass, address, entry.data[CONF_PASSWORD])
+    name = entry.data.get(CONF_NAME)
+    if name is None and (info := bluetooth.async_last_service_info(hass, address.upper(), connectable=True)):
+        name = info.name
+    device = AppLightsDevice(hass, address, entry.data[CONF_PASSWORD], name)
     entry.runtime_data = device
 
     @callback

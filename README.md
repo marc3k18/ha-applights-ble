@@ -29,9 +29,30 @@ detects which login method each one needs:
 | Middle (`FFF1` and `FFF2`) | Same, plus an anti-replay byte read from the advertisement |
 | Newest (`FFF6` reads `BTM2-4`) | Password encoded with the Bluetooth address |
 
-Other AppLights "Strings" controllers that advertise as `Applights*` will most likely work.
-Other AppLights product families (spotlights, star projectors) use different menus and are not
-supported yet. Issues with a model number are welcome.
+### Other AppLights products (experimental)
+
+Every product family that the official app (AppLights 1.8.7) recognizes is supported, with the
+menu of effects the app shows for it. Only the Strings were tested on real controllers. The others
+follow the code of the app and are shown as **(untested)** in the device model. Reports with the
+Bluetooth name and the diagnostics file are welcome.
+
+| Product | Bluetooth name | Effects | Extra controls |
+| --- | --- | --- | --- |
+| Strings, Spot Lights, Pathway, Tech Tree, Decor | `Applights …`, `LightShow …` | 140 (same menu as Strings) | Color wheel |
+| Kaleidoscope | `Applights Kaleidoscope`, `LightShow Kaleidoscope` | 49 | Brightness |
+| Snowflurry | `Applights Snowflurry`, `LightShow Snowflakes light`, `SnowFlurryTM` | 61, motor on/off with the effect | Brightness |
+| Kaleidoscope 12 Lamps | `Kaleidoscope12lamps` | 57 | |
+| Super Kaleidoscope, Star Spinner C, Megaxx | `Super Kaleidoscope`, `Star SpinnerC`, `Megaxx` | 61 | |
+| Snowflurry Interface | `Snowflurry interface` | 61, motor on/off with the effect | |
+| Fire, Super Fire, Star Spinner | `Fire`, `Super-fire`, `Star Spinner` | 61 | Brightness |
+| Kaleidoscope String | `Kaleidoscope string` | 238 | |
+| Shooting Star Icetube | `ShootingStarIcetube48` | 172 | |
+| Bulb | `Bulb` | 49 | Brightness |
+| Super Spot Lights | `SuperSpotLights` | 32 | Brightness, speed |
+| Halloween Spot Lights | `HalloweenSpotLights` | 63 | Speed |
+
+The older **LightShow** controllers talk without encryption and always use the password `0000`
+internally. The integration detects them and ignores the password you enter.
 
 ## Features
 
@@ -46,8 +67,8 @@ supported yet. Issues with a model number are welcome.
 
 ### Limitations
 
-- **No brightness.** The controllers ignore the brightness command of the app.
-- **No free RGB colors.** The DIY color command of the app has no effect on these controllers.
+- **No brightness on Strings.** The Strings controllers ignore the brightness command of the app. Products with a brightness slider in the app get one in Home Assistant.
+- **No free RGB colors.** The DIY color command of the app has no effect on the Strings controllers, and it is not exposed for the other products yet.
 - **Assumed state.** The controllers never report what they display. Home Assistant shows the last
   command it sent. Changes made with the phone app or the controller button are not seen.
 
@@ -91,7 +112,8 @@ Bluetooth address). Rename it to anything you like.
 
 | Entity | Example ID | Description |
 | --- | --- | --- |
-| Light | `light.applights_205f` | On, off, color and effect |
+| Light | `light.applights_205f` | On, off, effect, and color or brightness depending on the product |
+| Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only) |
 | Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password) or `Error`, with the command and the error as attributes |
 | Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
 | Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % (diagnostic) |
@@ -226,8 +248,10 @@ automation:
 The controllers expose a Bluetooth service `FFF0`. The integration logs in on `FFF1`, reads the
 answer on `FFF1` or `FFF7`, then writes a four byte program command. Packets are XOR encoded with
 the Bluetooth address and, on some firmware, an anti-replay byte taken from the advertisement.
-The program table follows the two wheels of the official app menu. All of it was checked against
-real controllers.
+Older LightShow controllers whose `FFF6` does not read `BTM2` use the same commands without
+encoding. The product family comes from the Bluetooth name, and each family has its own program
+table, built from the two wheels of the official app menu. The Strings were checked against real
+controllers; the other families follow the app.
 
 ## Development
 

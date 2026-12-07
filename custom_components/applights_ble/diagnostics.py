@@ -19,6 +19,10 @@ async def async_get_config_entry_diagnostics(
     status = device.status
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
+        "bluetooth_name": device.name,
+        "product": device.product.model,
+        "product_tested": device.product.tested,
+        "plain_mode": device.plain,
         "advertising": device.advertising,
         "reachable": device.reachable,
         "rssi": device.rssi,

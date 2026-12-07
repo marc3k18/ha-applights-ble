@@ -76,6 +76,11 @@
       "rssi": {
         "name": "RSSI"
       }
+    },
+    "number": {
+      "speed": {
+        "name": "Speed"
+      }
     }
   },
   "exceptions": {

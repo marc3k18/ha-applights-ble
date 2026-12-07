@@ -12,6 +12,11 @@
       "signal": {
         "default": "mdi:signal"
       }
+    },
+    "number": {
+      "speed": {
+        "default": "mdi:speedometer"
+      }
     }
   }
 }

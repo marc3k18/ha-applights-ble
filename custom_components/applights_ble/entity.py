@@ -21,7 +21,7 @@ class AppLightsEntity(Entity):
             identifiers={(DOMAIN, device.address)},
             connections={(CONNECTION_BLUETOOTH, device.address)},
             manufacturer=MANUFACTURER,
-            model=MODEL,
+            model=MODEL if device.product.tested else f"AppLights {device.product.model} (untested)",
             name=f"AppLights {device.address[-5:].replace(':', '')}",
         )
 

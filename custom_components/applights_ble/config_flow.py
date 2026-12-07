@@ -9,7 +9,7 @@ from homeassistant.components.bluetooth import (
     async_discovered_service_info,
 )
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
-from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
+from homeassistant.const import CONF_ADDRESS, CONF_NAME, CONF_PASSWORD
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 import probatio
 
@@ -48,11 +48,11 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovery: BluetoothServiceInfoBleak | None = None
         self._discovered: dict[str, BluetoothServiceInfoBleak] = {}
 
-    async def _async_check(self, address: str, password: str) -> dict[str, str]:
+    async def _async_check(self, address: str, password: str, name: str | None) -> dict[str, str]:
         """Log in once with the password and return the form errors, if any."""
         if not 1 <= len(password.encode()) <= 8:
             return {CONF_PASSWORD: "invalid_password"}
-        device = AppLightsDevice(self.hass, address, password)
+        device = AppLightsDevice(self.hass, address, password, name)
         try:
             await device.verify_login()
         except AppLightsAuthError:
@@ -83,11 +83,12 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
         address = self._discovery.address.upper()
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = await self._async_check(address, user_input[CONF_PASSWORD])
+            name = self._discovery.name
+            errors = await self._async_check(address, user_input[CONF_PASSWORD], name)
             if not errors:
                 return self.async_create_entry(
                     title=_title(address),
-                    data={CONF_ADDRESS: address, CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                    data={CONF_ADDRESS: address, CONF_PASSWORD: user_input[CONF_PASSWORD], CONF_NAME: name},
                 )
         return self.async_show_form(
             step_id="bluetooth_confirm",
@@ -105,11 +106,13 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
             address = user_input[CONF_ADDRESS]
             await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
-            errors = await self._async_check(address, user_input[CONF_PASSWORD])
+            info = self._discovered.get(address)
+            name = info.name if info else None
+            errors = await self._async_check(address, user_input[CONF_PASSWORD], name)
             if not errors:
                 return self.async_create_entry(
                     title=_title(address),
-                    data={CONF_ADDRESS: address, CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                    data={CONF_ADDRESS: address, CONF_PASSWORD: user_input[CONF_PASSWORD], CONF_NAME: name},
                 )
 
         current = self._async_current_ids(include_ignore=False)
@@ -145,7 +148,9 @@ class AppLightsConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = await self._async_check(entry.data[CONF_ADDRESS], user_input[CONF_PASSWORD])
+            errors = await self._async_check(
+                entry.data[CONF_ADDRESS], user_input[CONF_PASSWORD], entry.data.get(CONF_NAME)
+            )
             if not errors:
                 return self.async_update_reload_and_abort(
                     entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}

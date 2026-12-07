@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
-from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
+from homeassistant.const import CONF_ADDRESS, CONF_NAME, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 import pytest
@@ -29,7 +29,7 @@ async def test_bluetooth_discovery(hass: HomeAssistant) -> None:
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PASSWORD: "000000"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "AppLights 205F"
-    assert result["data"] == {CONF_ADDRESS: ADDRESS, CONF_PASSWORD: "000000"}
+    assert result["data"] == {CONF_ADDRESS: ADDRESS, CONF_PASSWORD: "000000", CONF_NAME: "Applights Strings"}
     assert result["result"].unique_id == ADDRESS
 
 
