@@ -68,8 +68,8 @@ internally. The integration detects them and ignores the password you enter.
 - Brightness slider and effect speed on the products that have them in the app.
 - Connection kept open 30 seconds after a command, so the next one is instant, then released for other devices.
 - Automatic recovery: when a controller stops answering but still advertises, the integration
-  reconnects in the background (after 15 s, 30 s, 1 min, 2 min, then every 5 min, and 5 s after
-  it comes back in range). The last failed light command, if under an hour old, is then sent
+  reconnects in the background (after 30 s, 1 min, 2 min, 5 min, then every 10 min, and 5 s
+  after it comes back in range). The last failed light command, if under an hour old, is then sent
   again and the light state updated. Any newer command replaces it.
 - Reachability, last command and signal strength sensors for automations and alerts.
 - Diagnostics download, with the password redacted.
@@ -247,6 +247,9 @@ automation:
   adapter or proxy is within range. The controller only advertises when no phone is connected.
 - **Commands fail or the signal is low.** Move the adapter or an ESPHome Bluetooth proxy closer.
   A signal below about 30 % is unreliable.
+- **A controller stops advertising after a restart.** A controller still connected to the adapter
+  does not advertise. The integration closes such leftover links when a connection fails and while
+  the device is not found at startup; unplugging the lights for a few seconds also frees them.
 - **A light stays unreachable.** The diagnostics download shows the recovery state and Home
   Assistant's own explanation of why the controller cannot be reached (no connectable adapter,
   no free connection slot, and so on).

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from bleak.exc import BleakError
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_OFF, SERVICE_TURN_ON, STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -15,7 +16,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.applights_ble.device import AppLightsDevice, AppLightsError
 from custom_components.applights_ble.diagnostics import async_get_config_entry_diagnostics
 
-from .conftest import MODE2_INFO
+from .conftest import ADDRESS, MODE2_INFO
 
 LIGHT = "light.applights_205f"
 LAST = "sensor.applights_205f_last_command"
@@ -74,7 +75,7 @@ async def test_failed_command_is_sent_again_when_controller_answers(
     assert hass.states.get(REACHABLE).state == STATE_OFF
     assert _programs(mock_client) == []
 
-    await _advance(hass, 16)
+    await _advance(hass, 31)
     assert len(_programs(mock_client)) == 1
     assert hass.states.get(LIGHT).state == STATE_OFF
     assert hass.states.get(LAST).state == "received"
@@ -90,20 +91,20 @@ async def test_recovery_backs_off_and_keeps_the_command(
     device: AppLightsDevice = setup_entry.runtime_data
     failing = AsyncMock(side_effect=BleakError("Connection timed out"))
     with patch(CONNECT, failing):
-        await _advance(hass, 16)
+        await _advance(hass, 31)
         assert failing.await_count == 1
         # Background attempts make one short connection attempt.
         assert failing.call_args.kwargs["max_attempts"] == 1
         assert device.pending is not None
-        assert device.next_recovery_delay == 30
-        await _advance(hass, 20)
-        assert failing.await_count == 1
-        await _advance(hass, 31)
-        assert failing.await_count == 2
         assert device.next_recovery_delay == 60
-    await _advance(hass, 61)
+        await _advance(hass, 40)
+        assert failing.await_count == 1
+        await _advance(hass, 61)
+        assert failing.await_count == 2
+        assert device.next_recovery_delay == 120
+    await _advance(hass, 121)
     assert hass.states.get(LIGHT).state == STATE_OFF
-    assert device.next_recovery_delay == 15
+    assert device.next_recovery_delay == 30
 
 
 async def test_newer_command_replaces_the_failed_one(
@@ -114,7 +115,7 @@ async def test_newer_command_replaces_the_failed_one(
     device: AppLightsDevice = setup_entry.runtime_data
     assert device.pending is None
     assert not device.recovery_scheduled
-    await _advance(hass, 16)
+    await _advance(hass, 31)
     assert len(_programs(mock_client)) == 1
     assert hass.states.get(LIGHT).state == STATE_ON
 
@@ -125,7 +126,7 @@ async def test_old_failed_command_is_dropped_but_connection_is_checked(
     await _fail_off(hass)
     device: AppLightsDevice = setup_entry.runtime_data
     with patch("custom_components.applights_ble.device.PENDING_MAX_AGE", timedelta(seconds=0)):
-        await _advance(hass, 16)
+        await _advance(hass, 31)
     assert _programs(mock_client) == []
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
     assert len(logins) == 1
@@ -144,7 +145,7 @@ async def test_probe_after_failure_without_command_to_resend(
         await device.set_speed(5)
     assert device.pending is None
     assert device.recovery_scheduled
-    await _advance(hass, 16)
+    await _advance(hass, 31)
     assert device.connection_ok is True
     assert hass.states.get(REACHABLE).state == STATE_ON
     assert _programs(mock_client) == []
@@ -158,10 +159,10 @@ async def test_probe_failure_is_retried(
     with patch(CONNECT, failing):
         with pytest.raises(AppLightsError):
             await device.set_speed(5)
-        await _advance(hass, 16)
+        await _advance(hass, 31)
     assert device.connection_ok is False
     assert device.recovery_scheduled
-    assert device.next_recovery_delay == 30
+    assert device.next_recovery_delay == 60
 
 
 async def test_no_attempt_while_not_advertising_then_soon_after_return(
@@ -171,7 +172,7 @@ async def test_no_attempt_while_not_advertising_then_soon_after_return(
     device: AppLightsDevice = setup_entry.runtime_data
     with patch(PRESENT, return_value=False):
         device.async_handle_unavailable()
-        await _advance(hass, 16)
+        await _advance(hass, 31)
     assert _programs(mock_client) == []
     assert not device.recovery_scheduled
     assert device.pending is not None
@@ -189,7 +190,7 @@ async def test_rejected_password_stops_recovery(
     await _fail_off(hass)
     device: AppLightsDevice = setup_entry.runtime_data
     mock_client.login_answer = bytes.fromhex("375a")
-    await _advance(hass, 16)
+    await _advance(hass, 31)
     assert device.pending is None
     assert not device.recovery_scheduled
     assert hass.states.get(LAST).state == "rejected"
@@ -227,3 +228,53 @@ async def test_diagnostics_report_recovery(
     assert data["recovery"]["scheduled"] is True
     assert data["recovery"]["pending_command"] == "OFF"
     assert data["reachability"] == "no connectable scanner"
+
+
+async def test_setup_without_advertisement_frees_a_held_link(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """A controller still connected to the adapter does not advertise; setup closes that link."""
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch("custom_components.applights_ble.bluetooth.async_ble_device_from_address", return_value=None),
+        patch(
+            "custom_components.applights_ble.device.close_stale_connections_by_address",
+            AsyncMock(side_effect=BleakError("dbus")),
+        ) as close_stale,
+    ):
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    close_stale.assert_awaited_once_with(ADDRESS)
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_failed_connection_closes_half_open_links(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    mock_client.close_stale.reset_mock()
+    await _fail_off(hass)
+    # Once before connecting, once after the failed attempt.
+    assert mock_client.close_stale.await_count == 2
+
+
+async def test_connection_is_never_cancelled_from_outside(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    with (
+        patch(CONNECT, AsyncMock(side_effect=TimeoutError)),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert setup_entry.runtime_data.status.error == "Connection timed out"
+
+
+async def test_background_failures_are_not_warnings(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _fail_off(hass)
+    caplog.clear()
+    with patch(CONNECT, AsyncMock(side_effect=BleakError("Connection timed out"))):
+        await _advance(hass, 31)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]

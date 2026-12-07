@@ -10,7 +10,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import DOMAIN, REFRESH_INTERVAL
-from .device import AppLightsDevice
+from .device import AppLightsDevice, async_close_stale_links
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.NUMBER, Platform.SENSOR]
 
@@ -21,6 +21,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) ->
     """Set up one AppLights controller."""
     address: str = entry.data[CONF_ADDRESS]
     if not bluetooth.async_ble_device_from_address(hass, address.upper(), connectable=True):
+        # A controller still connected to the adapter (for example by a session that ended with
+        # Home Assistant) does not advertise; closing that link lets it advertise again.
+        await async_close_stale_links(address.upper())
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN,
             translation_key="device_not_found",

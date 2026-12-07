@@ -10,7 +10,6 @@ import logging
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import (
-    BLEAK_TIMEOUT,
     BleakClientWithServiceCache,
     close_stale_connections_by_address,
     establish_connection,
@@ -44,13 +43,13 @@ _LOGGER = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT = 5
 LOGIN_RETRY_DELAY = 1.0
-# bleak-retry-connector gives each attempt BLEAK_TIMEOUT seconds; the safety net must not cut them short.
+# bleak-retry-connector bounds each attempt itself. Never cancel it from outside: a connection cancelled
+# during service discovery can stay open in BlueZ, and a connected controller stops advertising.
 CONNECT_ATTEMPTS = 3
 PROBE_ATTEMPTS = 1
-CONNECT_MARGIN = 5
 
 # Background recovery of a controller that stopped answering while still advertising.
-RECOVERY_DELAYS = (15, 30, 60, 120, 300)
+RECOVERY_DELAYS = (30, 60, 120, 300, 600)
 RECOVERY_ON_RETURN = 5
 PENDING_MAX_AGE = timedelta(hours=1)
 
@@ -63,6 +62,14 @@ def _connect_lock(hass: HomeAssistant) -> asyncio.Lock:
     """One connection attempt at a time across controllers, so a group does not saturate the adapter."""
     domain_data: dict[str, asyncio.Lock] = hass.data.setdefault(DOMAIN, {})
     return domain_data.setdefault("connect_lock", asyncio.Lock())
+
+
+async def async_close_stale_links(address: str) -> None:
+    """Close any BlueZ link to the controller left from an earlier session or a failed attempt."""
+    try:
+        await close_stale_connections_by_address(address)
+    except Exception:
+        _LOGGER.debug("AppLights %s: could not close stale connections", address, exc_info=True)
 
 
 class AppLightsError(Exception):
@@ -390,7 +397,9 @@ class AppLightsDevice:
     def _record(self, result: str, command: str, error: str | None) -> None:
         self.status = CommandStatus(result=result, command=command, error=error, when=dt_util.utcnow())
         if error:
-            _LOGGER.warning("AppLights %s: %s (%s)", self.address, error, command)
+            # Background attempts fail quietly; the first failure was already reported.
+            log = _LOGGER.debug if self._recovering else _LOGGER.warning
+            log("AppLights %s: %s (%s)", self.address, error, command)
         self.async_notify_listeners()
 
     def _ble_device(self) -> BLEDevice:
@@ -411,10 +420,7 @@ class AppLightsDevice:
         )
         async with _connect_lock(self.hass):
             # A link the adapter kept from an earlier session would be reused and never answer the login.
-            try:
-                await close_stale_connections_by_address(self.address)
-            except Exception:
-                _LOGGER.debug("AppLights %s: could not close stale connections", self.address, exc_info=True)
+            await async_close_stale_links(self.address)
             client = await self._async_connect(use_cache=True)
             if client.services.get_characteristic(WRITE_UUID) is None:
                 _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
@@ -441,19 +447,20 @@ class AppLightsDevice:
         # Background attempts stay short so they never hold the adapter for long.
         attempts = PROBE_ATTEMPTS if self._recovering else CONNECT_ATTEMPTS
         try:
-            return await asyncio.wait_for(
-                establish_connection(
-                    BleakClientWithServiceCache,
-                    self._ble_device(),
-                    self.address,
-                    disconnected_callback=self._on_disconnect,
-                    max_attempts=attempts,
-                    use_services_cache=use_cache,
-                ),
-                attempts * BLEAK_TIMEOUT + CONNECT_MARGIN,
+            return await establish_connection(
+                BleakClientWithServiceCache,
+                self._ble_device(),
+                self.address,
+                disconnected_callback=self._on_disconnect,
+                max_attempts=attempts,
+                use_services_cache=use_cache,
             )
-        except TimeoutError as err:
-            raise AppLightsError("Connection timed out") from err
+        except Exception as err:
+            # A failed attempt can leave a half-open link in BlueZ that silences the controller.
+            await async_close_stale_links(self.address)
+            if isinstance(err, TimeoutError):
+                raise AppLightsError("Connection timed out") from err
+            raise
 
     async def _async_detect_plain(self, client: BleakClientWithServiceCache) -> bool:
         """Older LightShow controllers whose FFF6 does not read BTM2 talk without encryption."""
