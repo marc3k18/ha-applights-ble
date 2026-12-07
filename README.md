@@ -8,13 +8,16 @@
 [![Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Local Bluetooth control of **AppLights** holiday light strings (Gemmy Industries, sold as
-Home Accents Holiday Lightshow) from Home Assistant. No cloud, no phone app, no MQTT bridge.
+Local Bluetooth control of **AppLights** holiday lights (Gemmy Industries, sold as Home Accents
+Holiday Lightshow) from Home Assistant: light strings, spot lights, kaleidoscopes, snowflurries and
+every other product family of the official app. No cloud, no phone app, no MQTT bridge.
 
 This is an independent community project. It is not affiliated with, endorsed by or supported by
 Gemmy Industries or the AppLights brand.
 
 ## Supported hardware
+
+### Tested
 
 | Product | Model | Bluetooth name | Status |
 | --- | --- | --- | --- |
@@ -58,8 +61,11 @@ internally. The integration detects them and ignores the password you enter.
 
 - Automatic Bluetooth discovery, one device per controller.
 - Works with a local Bluetooth adapter or an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy.html) with active connections.
-- Every theme and effect of the official app: **140 combinations**.
-- Color wheel support: any color is matched to the closest of the 21 preset colors, keeping the current effect.
+- The product family is detected from the Bluetooth name, with the same menu of effects as the
+  official app (140 combinations on the Strings).
+- Older **LightShow** controllers without encryption are detected automatically.
+- Color wheel on the Strings: any color is matched to the closest of the 21 preset colors, keeping the current effect.
+- Brightness slider and effect speed on the products that have them in the app.
 - Connection kept open 30 seconds after a command, so the next one is instant, then released for other devices.
 - Reachability, last command and signal strength sensors for automations and alerts.
 - Diagnostics download, with the password redacted.
@@ -135,6 +141,9 @@ Another line is logged when the controller comes back.
 ## Effects
 
 Pick an effect from the light's **Effect** list. Choosing an effect turns the light on.
+
+Each product family has its own list, the same as in the official app. The list below is the one
+of the Strings, Spot Lights, Pathway, Tech Tree and Decor controllers.
 
 - **Specials:** `Christmas LightShow`, `Rainbow Wave`
 - **Colors**, each with `Steady`, `Glimmer`, `Sparkle` and `Starry Night`:
