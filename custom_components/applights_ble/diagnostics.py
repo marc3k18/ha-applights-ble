@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from homeassistant.components import bluetooth
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant
@@ -27,6 +28,15 @@ async def async_get_config_entry_diagnostics(
         "reachable": device.reachable,
         "rssi": device.rssi,
         "connection_ok": device.connection_ok,
+        "recovery": {
+            "scheduled": device.recovery_scheduled,
+            "next_delay": device.next_recovery_delay,
+            "pending_command": device.pending.label if device.pending else None,
+            "pending_since": device.pending.when.isoformat() if device.pending else None,
+        },
+        "reachability": bluetooth.async_address_reachability_diagnostics(
+            hass, device.address, bluetooth.BluetoothReachabilityIntent.CONNECTION
+        ),
         "last_command": {
             "result": status.result,
             "command": status.command,

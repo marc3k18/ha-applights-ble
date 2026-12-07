@@ -1,6 +1,6 @@
 """AppLights light: on/off, the effect menu of each product, preset colors and brightness."""
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from homeassistant.components.light import (
@@ -115,24 +115,32 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         if ATTR_HS_COLOR in kwargs and self._color_wheel:
             effect = self._effect_for_color(_nearest_color(kwargs[ATTR_HS_COLOR]), effect)
         brightness = kwargs.get(ATTR_BRIGHTNESS)
+        await self._run(lambda: self._async_turn_on(effect, brightness))
+
+    async def _async_turn_on(self, effect: str | None, brightness: int | None) -> None:
+        """Send the commands of a turn on, then write the new state."""
         if brightness is not None and self._attr_color_mode == ColorMode.BRIGHTNESS:
             if effect is None and self._attr_is_on is False:
-                await self._run(self._device.turn_on())
-            await self._run(self._device.set_brightness(round(brightness * 100 / 255)))
+                await self._device.turn_on()
+            await self._device.set_brightness(round(brightness * 100 / 255))
             self._attr_brightness = brightness
         elif effect is None:
             effect = self._attr_effect
         if effect is not None:
-            await self._run(self._device.send_effect(effect))
+            await self._device.send_effect(effect)
             self._attr_effect = effect
         elif brightness is None or self._attr_color_mode != ColorMode.BRIGHTNESS:
-            await self._run(self._device.turn_on())
+            await self._device.turn_on()
         self._attr_is_on = True
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the string off."""
-        await self._run(self._device.turn_off())
+        await self._run(self._async_turn_off)
+
+    async def _async_turn_off(self) -> None:
+        """Send the off command, then write the new state."""
+        await self._device.turn_off()
         self._attr_is_on = False
         self.async_write_ha_state()
 
@@ -144,13 +152,19 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
             mode = "Steady"
         return f"{color} : {mode}"
 
-    async def _run(self, coro: Awaitable[None]) -> None:
-        """Run a command and turn its errors into translated Home Assistant errors."""
+    async def _run(self, action: Callable[[], Awaitable[None]]) -> None:
+        """Run a command and turn its errors into translated Home Assistant errors.
+
+        A command that fails for lack of connection is kept and sent again, state included,
+        once the controller answers; a newer command replaces it.
+        """
+        self._device.async_clear_pending()
         try:
-            await coro
+            await action()
         except AppLightsAuthError as err:
             if self.platform.config_entry is not None:
                 self.platform.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_auth") from err
         except AppLightsError as err:
+            self._device.async_set_pending(action)
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed") from err
