@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -53,6 +54,9 @@ VERSION_READ_TIMEOUT = 5
 # during service discovery can stay open in BlueZ, and a connected controller stops advertising.
 CONNECT_ATTEMPTS = 3
 PROBE_ATTEMPTS = 1
+# Pause between two connection attempts, outside the shared connection lock: a controller that
+# does not answer no longer holds the adapter for all its attempts while the others wait.
+CONNECT_RETRY_DELAY = 1.0
 
 # Background recovery of a controller that stopped answering while still advertising.
 RECOVERY_DELAYS = (30, 60, 120, 300, 600)
@@ -64,6 +68,24 @@ STATS_WINDOW = timedelta(hours=24)
 RESULT_RECEIVED = "received"
 RESULT_REJECTED = "rejected"
 RESULT_ERROR = "error"
+
+# True inside a background recovery attempt. A context variable, not an attribute of the device:
+# a command sent while a recovery runs is a full command (three connection attempts, immediate
+# retry, counted and logged as a failure), not a background attempt.
+_RECOVERING: ContextVar[bool] = ContextVar("applights_background_attempt", default=False)
+
+
+# The signal sensor moves in steps of this size, so a signal that wobbles by a dB or two does not
+# write a new state every minute.
+SIGNAL_STEP = 5
+
+
+def rssi_to_percent(rssi: int | None) -> int | None:
+    """Map -100 dBm or less to 0 % and -50 dBm or more to 100 %, in steps of SIGNAL_STEP."""
+    if rssi is None:
+        return None
+    percent = max(0, min(100, 2 * (rssi + 100)))
+    return SIGNAL_STEP * round(percent / SIGNAL_STEP)
 
 
 def _connect_lock(hass: HomeAssistant) -> asyncio.Lock:
@@ -157,7 +179,7 @@ class AppLightsDevice:
         self.pending: PendingCommand | None = None
         self._recovery_step = 0
         self._cancel_recovery: CALLBACK_TYPE | None = None
-        self._recovering = False
+        self._recovery_running = False
         self._closed = False
         self.firmware: str | None = None
         self._failures: deque[datetime] = deque()
@@ -206,8 +228,8 @@ class AppLightsDevice:
 
     @callback
     def async_refresh(self) -> None:
-        """Write state only when presence, signal or the failure counts changed."""
-        snapshot = (self.advertising, self.rssi, self.stats)
+        """Write state only when presence, signal (in steps of 5 %) or the failure counts changed."""
+        snapshot = (self.advertising, rssi_to_percent(self.rssi), self.stats)
         if snapshot != self._last_snapshot:
             self._last_snapshot = snapshot
             self.async_notify_listeners()
@@ -324,7 +346,7 @@ class AppLightsDevice:
                 except AppLightsAuthError, AppLightsConnectError:
                     raise
                 except (AppLightsError, BleakError, TimeoutError) as err:
-                    if self._recovering:
+                    if _RECOVERING.get():
                         # Background attempts stay short; the next one comes with the backoff.
                         raise
                     # The link was up: no answer to the login, a GATT error or a held link gone
@@ -343,10 +365,11 @@ class AppLightsDevice:
                 await self._drop_connection()
                 self.connection_ok = False
                 message = str(err) or type(err).__name__
-                if not self._recovering:
+                recovering = _RECOVERING.get()
+                if not recovering:
                     self._failures.append(dt_util.utcnow())
                 self._record(RESULT_ERROR, label, message)
-                if not self._recovering:
+                if not recovering:
                     self._schedule_recovery()
                 raise AppLightsError(message) from err
             self._mark_answering()
@@ -384,7 +407,7 @@ class AppLightsDevice:
     def async_set_pending(self, run: Callable[[], Awaitable[None]]) -> None:
         """Remember the latest failed command; it is sent again when the controller answers."""
         self.pending = PendingCommand(self.status.command or "command", run, dt_util.utcnow())
-        if self._cancel_recovery is None and not self._recovering:
+        if self._cancel_recovery is None and not self._recovery_running:
             self._schedule_recovery()
 
     @callback
@@ -449,7 +472,8 @@ class AppLightsDevice:
         pending = self._take_pending()
         if self.connection_ok is not False and pending is None:
             return
-        self._recovering = True
+        self._recovery_running = True
+        token = _RECOVERING.set(True)
         try:
             if pending is not None:
                 _LOGGER.debug("AppLights %s: sending %s again", self.address, pending.label)
@@ -468,7 +492,8 @@ class AppLightsDevice:
         else:
             self._mark_answering()
         finally:
-            self._recovering = False
+            _RECOVERING.reset(token)
+            self._recovery_running = False
             self.async_notify_listeners()
 
     async def _async_probe(self) -> None:
@@ -489,7 +514,7 @@ class AppLightsDevice:
         self.status = CommandStatus(result=result, command=command, error=error, when=dt_util.utcnow())
         if error:
             # Background attempts fail quietly; the first failure was already reported.
-            log = _LOGGER.debug if self._recovering else _LOGGER.warning
+            log = _LOGGER.debug if _RECOVERING.get() else _LOGGER.warning
             log("AppLights %s: %s (%s)", self.address, error, command)
         self.async_notify_listeners()
 
@@ -504,36 +529,58 @@ class AppLightsDevice:
             self._cancel_idle()
             return self._client
         await self._drop_connection()
-        # Mode 3 controllers expect the anti-replay byte from their latest advertisement.
-        info = self._service_info()
-        challenge = (
-            None if info is None else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
-        )
-        async with _connect_lock(self.hass):
-            # A link the adapter kept from an earlier session would be reused and never answer the login.
-            await async_close_stale_links(self.address)
-            client = await self._async_connect(use_cache=True)
-            if client.services.get_characteristic(WRITE_UUID) is None:
-                _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
-                with contextlib.suppress(Exception):
-                    await client.clear_cache()
-                with contextlib.suppress(Exception):
-                    await client.disconnect()
-                client = await self._async_connect(use_cache=False)
-                if client.services.get_characteristic(WRITE_UUID) is None:
-                    with contextlib.suppress(Exception):
-                        await client.disconnect()
-                    raise AppLightsError("Write characteristic FFF1 not found on the controller")
-            try:
-                await self._async_login(client, challenge)
-            except BaseException:
-                with contextlib.suppress(Exception):
-                    await client.disconnect()
-                raise
+        # Background attempts stay short so they never hold the adapter for long.
+        attempts = PROBE_ATTEMPTS if _RECOVERING.get() else CONNECT_ATTEMPTS
+        attempt = 1
+        while True:
+            # One connection at a time across controllers, but only for one attempt: between two
+            # attempts, the other controllers get their turn.
+            async with _connect_lock(self.hass):
+                # Mode 3 controllers expect the anti-replay byte from their latest advertisement,
+                # read again for each attempt.
+                info = self._service_info()
+                challenge = (
+                    None
+                    if info is None
+                    else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
+                )
+                try:
+                    client = await self._async_open(challenge)
+                    break
+                except AppLightsConnectError:
+                    if attempt >= attempts:
+                        raise
+            _LOGGER.debug("AppLights %s: connection attempt %s failed, trying again", self.address, attempt)
+            attempt += 1
+            await asyncio.sleep(CONNECT_RETRY_DELAY)
         self._client = client
         self._challenge = challenge
         if self.firmware is None:
             await self._async_read_firmware(client)
+        return client
+
+    async def _async_open(self, challenge: int | None) -> BleakClientWithServiceCache:
+        """Make one connection attempt and log in. Runs under the shared connection lock."""
+        # A link the adapter kept from an earlier session would be reused and never answer the login.
+        await async_close_stale_links(self.address)
+        client = await self._async_connect(use_cache=True)
+        if client.services.get_characteristic(WRITE_UUID) is None:
+            _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
+            with contextlib.suppress(Exception):
+                await client.clear_cache()
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            client = await self._async_connect(use_cache=False)
+            if client.services.get_characteristic(WRITE_UUID) is None:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+                raise AppLightsError("Write characteristic FFF1 not found on the controller")
+        try:
+            await self._async_login(client, challenge)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
         return client
 
     async def _async_read_firmware(self, client: BleakClientWithServiceCache) -> None:
@@ -556,15 +603,14 @@ class AppLightsDevice:
             registry.async_update_device(entry.id, sw_version=version)
 
     async def _async_connect(self, *, use_cache: bool) -> BleakClientWithServiceCache:
-        # Background attempts stay short so they never hold the adapter for long.
-        attempts = PROBE_ATTEMPTS if self._recovering else CONNECT_ATTEMPTS
+        """Make one connection attempt; _ensure_session makes the next ones outside the shared lock."""
         try:
             return await establish_connection(
                 BleakClientWithServiceCache,
                 self._ble_device(),
                 self.address,
                 disconnected_callback=self._on_disconnect,
-                max_attempts=attempts,
+                max_attempts=1,
                 use_services_cache=use_cache,
             )
         except Exception as err:

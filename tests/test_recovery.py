@@ -1,5 +1,6 @@
 """Background recovery: reconnect a controller that stopped answering and send the failed command again."""
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -208,12 +209,16 @@ async def test_unload_cancels_recovery(
     assert not device.recovery_scheduled
 
 
-async def test_commands_get_three_full_connection_attempts(
+async def test_commands_get_three_connection_attempts(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
-    with patch(CONNECT, AsyncMock(return_value=mock_client)) as connect:
+    connect = AsyncMock(side_effect=[BleakError("Connection timed out")] * 2 + [mock_client])
+    with patch(CONNECT, connect):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
-    assert connect.call_args.kwargs["max_attempts"] == 3
+    # Three attempts of one try each, made by the integration so the lock is freed between them.
+    assert connect.await_count == 3
+    assert {call.kwargs["max_attempts"] for call in connect.call_args_list} == {1}
+    assert hass.states.get(LAST).state == "received"
 
 
 async def test_diagnostics_report_recovery(
@@ -252,8 +257,8 @@ async def test_failed_connection_closes_half_open_links(
 ) -> None:
     mock_client.close_stale.reset_mock()
     await _fail_off(hass)
-    # Once before connecting, once after the failed attempt.
-    assert mock_client.close_stale.await_count == 2
+    # For each of the three attempts: once before connecting, once after the failure.
+    assert mock_client.close_stale.await_count == 6
 
 
 async def test_connection_is_never_cancelled_from_outside(
@@ -371,3 +376,38 @@ async def test_unreadable_firmware_version_is_ignored(
     mock_client.read_gatt_char.return_value = bytearray(b"\x00")
     await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     assert setup_entry.runtime_data.firmware is None
+
+
+async def test_command_during_recovery_keeps_its_own_attempts(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    """A command sent while a background attempt runs is a full command, not a background attempt."""
+    await _fail_off(hass)
+    device: AppLightsDevice = setup_entry.runtime_data
+    release = asyncio.Event()
+    calls = 0
+
+    async def connect(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The background attempt holds the controller for a while.
+            await release.wait()
+        raise BleakError("Connection timed out")
+
+    with patch(CONNECT, AsyncMock(side_effect=connect)):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert calls == 1
+        command = hass.async_create_task(
+            hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+        )
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(HomeAssistantError):
+            await command
+        await hass.async_block_till_done()
+    # One background attempt, then the three attempts of the command, counted as a failure.
+    assert calls == 4
+    assert device.stats.failures == 2

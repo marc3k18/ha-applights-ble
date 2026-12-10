@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AppLightsConfigEntry
-from .device import RESULT_ERROR, RESULT_RECEIVED, RESULT_REJECTED, AppLightsDevice
+from .device import RESULT_ERROR, RESULT_RECEIVED, RESULT_REJECTED, AppLightsDevice, rssi_to_percent
 from .entity import AppLightsEntity
 
 PARALLEL_UPDATES = 0
@@ -24,13 +24,6 @@ PARALLEL_UPDATES = 0
 type SensorValue = str | int | datetime | None
 
 COMMAND_RESULTS = [RESULT_RECEIVED, RESULT_REJECTED, RESULT_ERROR]
-
-
-def rssi_to_percent(rssi: int | None) -> int | None:
-    """Map -100 dBm or less to 0 % and -50 dBm or more to 100 %."""
-    if rssi is None:
-        return None
-    return max(0, min(100, 2 * (rssi + 100)))
 
 
 @dataclass(frozen=True, kw_only=True)

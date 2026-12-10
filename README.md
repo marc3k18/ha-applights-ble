@@ -66,7 +66,10 @@ internally. The integration detects them and ignores the password you enter.
 - Older **LightShow** controllers without encryption are detected automatically.
 - Color wheel on the Strings: any color is matched to the closest of the 21 preset colors, keeping the current effect.
 - Brightness slider and effect speed on the products that have them in the app.
-- Connection kept open 30 seconds after a command, so the next one is instant, then released for other devices.
+- Connection kept open 45 seconds after a command, so the next one is instant (a script that sends
+  a scene twice, about 30 s apart, reuses the same link), then released for other devices.
+- Up to three connection attempts per command. Controllers connect one at a time, but a
+  controller that does not answer gives the others their turn between its attempts.
 - Immediate second try: a command that fails once the link is up (no answer to the login, GATT
   error) is sent again right away on a new link.
 - Commands always run to their end, even when the script that sent them is stopped, so no
@@ -74,7 +77,8 @@ internally. The integration detects them and ignores the password you enter.
 - Automatic recovery: when a controller stops answering but still advertises, the integration
   reconnects in the background (after 30 s, 1 min, 2 min, 5 min, then every 10 min, and 5 s
   after it comes back in range). The last failed light command, if under an hour old, is then sent
-  again and the light state updated. Any newer command replaces it.
+  again and the light state updated. Any newer command replaces it. A command sent while a
+  background attempt runs still gets its three attempts and its immediate second try.
 - Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
   effect sent again. A light shown off is left alone.
 - Failures sensor: failed commands of the last 24 hours, with how many the immediate retry saved and
@@ -132,11 +136,11 @@ Bluetooth address). Rename it to anything you like.
 | Entity | Example ID | Description |
 | --- | --- | --- |
 | Light | `light.applights_205f` | On, off, effect, and color or brightness depending on the product |
-| Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only) |
+| Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only; unavailable, like the light, while the controller is not seen) |
 | Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password) or `Error`, with the command and the error as attributes |
 | Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
 | Failures (24 h) | `sensor.applights_205f_failures_24_h` | Commands that failed in the last 24 hours, with `retried` (saved by the immediate second try), `recovered`, `last_failure` and `last_recovery` attributes (diagnostic, counts start again at each restart) |
-| Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % (diagnostic) |
+| Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % in steps of 5 % (diagnostic) |
 | Reachable | `binary_sensor.applights_205f_reachable` | Home Assistant still sees the controller and the last connection worked (diagnostic) |
 | RSSI | `sensor.applights_205f_rssi` | Raw signal in dBm (diagnostic, disabled by default) |
 
@@ -145,8 +149,10 @@ send no other answer to a light command (the official app gets none either), so 
 strongest confirmation available. Changes made from the phone app are not seen by Home Assistant,
 which is why the light uses an assumed state.
 
-The signal percentage maps -100 dBm or less to 0 % and -50 dBm or more to 100 %. It refreshes when
-the signal changes and at least every minute.
+The signal percentage maps -100 dBm or less to 0 % and -50 dBm or more to 100 %, rounded to steps
+of 5 % so that small wobbles do not fill the history. It is checked at least every minute, and
+entities are written only when it moves by a step, when the controller appears or disappears, or
+when the failure counts change. The RSSI sensor follows the same rhythm.
 
 Home Assistant marks a Bluetooth device as gone after a few minutes without advertisements. At
 that point the light becomes unavailable, Reachable turns off, and a line is written to the log.

@@ -12,7 +12,14 @@ from homeassistant.components.light import (
     ColorMode,
 )
 from homeassistant.components.number import ATTR_VALUE, DOMAIN as NUMBER_DOMAIN, SERVICE_SET_VALUE
-from homeassistant.const import ATTR_ENTITY_ID, CONF_ADDRESS, CONF_NAME, CONF_PASSWORD, SERVICE_TURN_ON
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    CONF_ADDRESS,
+    CONF_NAME,
+    CONF_PASSWORD,
+    SERVICE_TURN_ON,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
@@ -377,4 +384,17 @@ async def test_failed_speed_is_sent_again(hass: HomeAssistant, mock_client: Magi
     await hass.async_block_till_done()
     assert mock_client.write_gatt_char.call_args.args[1] == transform(bytes([0x9E, 4]), ADDRESS, None)
     assert hass.states.get(speed).state == "4.0"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_speed_unavailable_while_not_advertising(
+    hass: HomeAssistant, mock_client: MagicMock, radio
+) -> None:
+    entry = await _setup(hass, "HalloweenSpotLights")
+    speed = "number.applights_205f_speed"
+    assert hass.states.get(speed).state != STATE_UNAVAILABLE
+    with patch("custom_components.applights_ble.device.bluetooth.async_address_present", return_value=False):
+        entry.runtime_data.async_handle_unavailable()
+        await hass.async_block_till_done()
+        assert hass.states.get(speed).state == STATE_UNAVAILABLE
     assert await hass.config_entries.async_unload(entry.entry_id)
