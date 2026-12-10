@@ -263,6 +263,10 @@ automation:
 - **A light stays unreachable.** The diagnostics download shows the recovery state and Home
   Assistant's own explanation of why the controller cannot be reached (no connectable adapter,
   no free connection slot, and so on).
+- **How stable is a controller?** The `Failures (24 h)` sensor counts the commands that failed in
+  the last 24 hours. Its `retried` attribute shows the failures the immediate second try saved, and
+  `recovered` the times the background recovery brought the controller back.
+- **The firmware version** is shown on the device page (read once, at the first connection).
 - **"Password rejected".** Enter the password set in the phone app. A controller reset puts it back to `000000`.
 - **Debug logs.** Add this to `configuration.yaml`:
 
