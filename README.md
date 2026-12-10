@@ -67,10 +67,19 @@ internally. The integration detects them and ignores the password you enter.
 - Color wheel on the Strings: any color is matched to the closest of the 21 preset colors, keeping the current effect.
 - Brightness slider and effect speed on the products that have them in the app.
 - Connection kept open 30 seconds after a command, so the next one is instant, then released for other devices.
+- Immediate second try: a command that fails once the link is up (no answer to the login, GATT
+  error) is sent again right away on a new link.
+- Commands always run to their end, even when the script that sent them is stopped, so no
+  half-open Bluetooth link is left behind.
 - Automatic recovery: when a controller stops answering but still advertises, the integration
   reconnects in the background (after 30 s, 1 min, 2 min, 5 min, then every 10 min, and 5 s
   after it comes back in range). The last failed light command, if under an hour old, is then sent
   again and the light state updated. Any newer command replaces it.
+- Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
+  effect sent again. A light shown off is left alone.
+- Failures sensor: failed commands of the last 24 hours, with how many the immediate retry saved and
+  how many the background recovery caught up.
+- Firmware version on the device page.
 - Reachability, last command and signal strength sensors for automations and alerts.
 - Diagnostics download, with the password redacted.
 - English and French translations.
@@ -126,6 +135,7 @@ Bluetooth address). Rename it to anything you like.
 | Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only) |
 | Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password) or `Error`, with the command and the error as attributes |
 | Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
+| Failures (24 h) | `sensor.applights_205f_failures_24_h` | Commands that failed in the last 24 hours, with `retried` (saved by the immediate second try), `recovered`, `last_failure` and `last_recovery` attributes (diagnostic, counts start again at each restart) |
 | Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % (diagnostic) |
 | Reachable | `binary_sensor.applights_205f_reachable` | Home Assistant still sees the controller and the last connection worked (diagnostic) |
 | RSSI | `sensor.applights_205f_rssi` | Raw signal in dBm (diagnostic, disabled by default) |

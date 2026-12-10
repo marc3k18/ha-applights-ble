@@ -1,10 +1,13 @@
 """Base entity for AppLights."""
 
+from collections.abc import Awaitable, Callable
+
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, MANUFACTURER, MODEL
-from .device import AppLightsDevice
+from .device import AppLightsAuthError, AppLightsDevice, AppLightsError
 
 
 class AppLightsEntity(Entity):
@@ -23,9 +26,27 @@ class AppLightsEntity(Entity):
             manufacturer=MANUFACTURER,
             model=MODEL if device.product.tested else f"AppLights {device.product.model} (untested)",
             name=f"AppLights {device.address[-5:].replace(':', '')}",
+            sw_version=device.firmware,
         )
 
     async def async_added_to_hass(self) -> None:
         """Follow updates from the controller."""
         await super().async_added_to_hass()
         self.async_on_remove(self._device.async_add_listener(self.async_write_ha_state))
+
+    async def _async_run(self, action: Callable[[], Awaitable[None]]) -> None:
+        """Run a command and turn its errors into translated Home Assistant errors.
+
+        A command that fails for lack of connection is kept and sent again, state included,
+        once the controller answers; a newer command replaces it.
+        """
+        self._device.async_clear_pending()
+        try:
+            await action()
+        except AppLightsAuthError as err:
+            if self.platform.config_entry is not None:
+                self.platform.config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_auth") from err
+        except AppLightsError as err:
+            self._device.async_set_pending(action)
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed") from err

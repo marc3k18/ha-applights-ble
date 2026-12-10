@@ -46,7 +46,7 @@ async def test_incomplete_service_cache_is_rediscovered(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
     good = mock_client.services.get_characteristic.return_value
-    answers = iter([None, good, good, good, good])
+    answers = iter([None, good, good, good, good, good])
     mock_client.services.get_characteristic = MagicMock(side_effect=lambda _uuid: next(answers))
     mock_client.clear_cache = AsyncMock()
     with patch(
@@ -116,7 +116,7 @@ async def test_connections_are_one_at_a_time(hass: HomeAssistant, mock_client: M
     assert peak == 1
 
 
-async def test_write_error_on_fresh_connection_is_not_retried(
+async def test_write_error_is_retried_once_on_a_new_link(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
     original = mock_client.write_gatt_char.side_effect
@@ -127,11 +127,56 @@ async def test_write_error_on_fresh_connection_is_not_retried(
         await original(uuid, data, response)
 
     mock_client.write_gatt_char.side_effect = failing
-    with pytest.raises(HomeAssistantError):
+    with (
+        patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
+        pytest.raises(HomeAssistantError),
+    ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     programs = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 4]
-    assert len(programs) == 1
+    assert len(programs) == 2
     assert hass.states.get(LAST).state == "error"
+    stats = setup_entry.runtime_data.stats
+    assert (stats.failures, stats.retried) == (1, 0)
+
+
+async def test_gatt_error_saved_by_the_immediate_retry(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    original = mock_client.write_gatt_char.side_effect
+    failures = iter([BleakError("GATT Protocol Error: Unlikely Error")])
+
+    async def flaky(uuid, data, response=True):
+        if len(data) == 4 and (error := next(failures, None)) is not None:
+            raise error
+        await original(uuid, data, response)
+
+    mock_client.write_gatt_char.side_effect = flaky
+    with patch("custom_components.applights_ble.device.RETRY_DELAY", 0):
+        await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert hass.states.get(LAST).state == "received"
+    # The link was dropped and made again before the second try.
+    assert mock_client.disconnect.await_count >= 1
+    stats = setup_entry.runtime_data.stats
+    assert (stats.failures, stats.retried) == (0, 1)
+    state = hass.states.get("sensor.applights_205f_failures_24_h")
+    assert state.state == "0"
+    assert state.attributes["retried"] == 1
+
+
+async def test_failed_connection_is_not_retried_again(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    with (
+        patch(
+            "custom_components.applights_ble.device.establish_connection",
+            AsyncMock(side_effect=BleakError("Failed to connect after 3 attempt(s)")),
+        ) as connect,
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    # bleak-retry-connector already made its attempts: no second round.
+    assert connect.await_count == 1
+    assert "Failed to connect" in setup_entry.runtime_data.status.error
 
 
 async def test_unanswered_login_reconnects_once(
@@ -148,7 +193,7 @@ async def test_unanswered_login_reconnects_once(
     mock_client.write_gatt_char.side_effect = ignore_first_login
     with (
         patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
-        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
+        patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
     ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     assert hass.states.get(LAST).state == "received"
@@ -161,7 +206,7 @@ async def test_unanswered_login_twice_is_an_error(
     mock_client.login_answer = None
     with (
         patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
-        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
+        patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
         pytest.raises(HomeAssistantError),
     ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)

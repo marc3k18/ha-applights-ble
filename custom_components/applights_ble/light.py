@@ -13,14 +13,14 @@ from homeassistant.components.light import (
 )
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import color as color_util
 
 from . import AppLightsConfigEntry
 from .const import COLOR_EFFECTS, COLORS, DOMAIN, EFFECTS as STRINGS_EFFECTS
-from .device import AppLightsAuthError, AppLightsDevice, AppLightsError
+from .device import AppLightsDevice
 from .entity import AppLightsEntity
 
 PARALLEL_UPDATES = 1
@@ -102,6 +102,18 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
                 self._attr_effect = last.attributes[ATTR_EFFECT]
             if self._attr_color_mode == ColorMode.BRIGHTNESS:
                 self._attr_brightness = last.attributes.get(ATTR_BRIGHTNESS)
+        self.async_on_remove(self._device.async_set_resync(self._resync_action))
+
+    def _resync_action(self) -> Callable[[], Awaitable[None]] | None:
+        """Return the turn on to send again when the controller comes back, if the light is on.
+
+        A light shown off is left alone: the string may have been powered on its own on purpose.
+        """
+        if self._attr_is_on is not True:
+            return None
+        effect = self._attr_effect
+        brightness = self._attr_brightness if self._attr_color_mode == ColorMode.BRIGHTNESS else None
+        return lambda: self._async_turn_on(effect, brightness)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on, or switch to the requested effect or color."""
@@ -115,7 +127,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         if ATTR_HS_COLOR in kwargs and self._color_wheel:
             effect = self._effect_for_color(_nearest_color(kwargs[ATTR_HS_COLOR]), effect)
         brightness = kwargs.get(ATTR_BRIGHTNESS)
-        await self._run(lambda: self._async_turn_on(effect, brightness))
+        await self._async_run(lambda: self._async_turn_on(effect, brightness))
 
     async def _async_turn_on(self, effect: str | None, brightness: int | None) -> None:
         """Send the commands of a turn on, then write the new state."""
@@ -136,7 +148,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the string off."""
-        await self._run(self._async_turn_off)
+        await self._async_run(self._async_turn_off)
 
     async def _async_turn_off(self) -> None:
         """Send the off command, then write the new state."""
@@ -151,20 +163,3 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         if mode not in COLOR_EFFECTS:
             mode = "Steady"
         return f"{color} : {mode}"
-
-    async def _run(self, action: Callable[[], Awaitable[None]]) -> None:
-        """Run a command and turn its errors into translated Home Assistant errors.
-
-        A command that fails for lack of connection is kept and sent again, state included,
-        once the controller answers; a newer command replaces it.
-        """
-        self._device.async_clear_pending()
-        try:
-            await action()
-        except AppLightsAuthError as err:
-            if self.platform.config_entry is not None:
-                self.platform.config_entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_auth") from err
-        except AppLightsError as err:
-            self._device.async_set_pending(action)
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed") from err

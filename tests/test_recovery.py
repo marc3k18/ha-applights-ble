@@ -278,3 +278,96 @@ async def test_background_failures_are_not_warnings(
     with patch(CONNECT, AsyncMock(side_effect=BleakError("Connection timed out"))):
         await _advance(hass, 31)
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+async def test_controller_back_from_a_power_cut_gets_its_state_again(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.services.async_call(
+        LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT, "effect": "Red : Glimmer"}, blocking=True
+    )
+    sent = len(_programs(mock_client))
+    device: AppLightsDevice = setup_entry.runtime_data
+    with patch(PRESENT, return_value=False):
+        device.async_handle_unavailable()
+    device.async_handle_advertisement()
+    assert device.pending is not None
+    assert device.pending.label == "RESYNC"
+    await _advance(hass, 6)
+    programs = _programs(mock_client)
+    assert len(programs) == sent + 1
+    assert programs[-1] == programs[sent - 1]
+    assert hass.states.get(LIGHT).attributes["effect"] == "Red : Glimmer"
+    assert device.pending is None
+
+
+async def test_light_shown_off_is_left_alone_after_a_power_cut(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    sent = len(_programs(mock_client))
+    device: AppLightsDevice = setup_entry.runtime_data
+    with patch(PRESENT, return_value=False):
+        device.async_handle_unavailable()
+    device.async_handle_advertisement()
+    assert device.pending is None
+    await _advance(hass, 6)
+    assert len(_programs(mock_client)) == sent
+
+
+async def test_failure_counts(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await _fail_off(hass)
+    await _advance(hass, 31)
+    device: AppLightsDevice = setup_entry.runtime_data
+    stats = device.stats
+    assert (stats.failures, stats.retried, stats.recovered) == (1, 0, 1)
+    state = hass.states.get("sensor.applights_205f_failures_24_h")
+    assert state.state == "1"
+    assert state.attributes["recovered"] == 1
+    assert state.attributes["last_failure"] is not None
+    with patch(
+        "custom_components.applights_ble.diagnostics.bluetooth.async_address_reachability_diagnostics",
+        return_value=None,
+    ):
+        data = await async_get_config_entry_diagnostics(hass, setup_entry)
+    assert data["failures_24h"]["failed"] == 1
+    assert data["failures_24h"]["recovered"] == 1
+    assert data["firmware"] == "BTM4"
+    # A day later the counts are back to zero.
+    with patch(
+        "custom_components.applights_ble.device.dt_util.utcnow",
+        return_value=dt_util.utcnow() + timedelta(hours=25),
+    ):
+        device.async_refresh()
+        assert device.stats.failures == 0
+    assert hass.states.get("sensor.applights_205f_failures_24_h").state == "0"
+
+
+async def test_firmware_version_on_the_device_page(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    from homeassistant.helpers import device_registry as dr  # noqa: PLC0415
+
+    from custom_components.applights_ble.const import DOMAIN  # noqa: PLC0415
+
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    entry = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, ADDRESS), setup_entry.entry_id)
+    assert entry.sw_version == "BTM4"
+    # Read once only.
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert mock_client.read_gatt_char.await_count == 1
+
+
+async def test_unreadable_firmware_version_is_ignored(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    mock_client.read_gatt_char.side_effect = BleakError("not permitted")
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert setup_entry.runtime_data.firmware is None
+    assert hass.states.get(LAST).state == "received"
+    mock_client.read_gatt_char.side_effect = None
+    mock_client.read_gatt_char.return_value = bytearray(b"\x00")
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert setup_entry.runtime_data.firmware is None

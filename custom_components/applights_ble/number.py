@@ -2,13 +2,11 @@
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import AppLightsConfigEntry
-from .const import DOMAIN
-from .device import AppLightsDevice, AppLightsError
+from .device import AppLightsDevice
 from .entity import AppLightsEntity
 
 PARALLEL_UPDATES = 1
@@ -49,10 +47,10 @@ class AppLightsSpeed(AppLightsEntity, NumberEntity, RestoreEntity):
                 self._attr_native_value = None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Send the speed."""
-        try:
-            await self._device.set_speed(int(value))
-        except AppLightsError as err:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed") from err
+        """Send the speed; a failed speed is sent again once the controller answers."""
+        await self._async_run(lambda: self._async_set_speed(value))
+
+    async def _async_set_speed(self, value: float) -> None:
+        await self._device.set_speed(int(value))
         self._attr_native_value = value
         self.async_write_ha_state()
