@@ -11,7 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.applights_ble.device import AppLightsDevice
+from custom_components.applights_ble.device import AppLightsDevice, AppLightsError
 
 from .conftest import ADDRESS, MODE2_INFO
 
@@ -174,8 +174,8 @@ async def test_failed_connection_is_not_retried_again(
         pytest.raises(HomeAssistantError),
     ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
-    # bleak-retry-connector already made its attempts: no second round.
-    assert connect.await_count == 1
+    # Three connection attempts, and no immediate retry on top of them.
+    assert connect.await_count == 3
     assert "Failed to connect" in setup_entry.runtime_data.status.error
 
 
@@ -228,3 +228,36 @@ async def test_stale_link_cleanup_failure_is_ignored(
     mock_client.close_stale.side_effect = BleakError("dbus")
     await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     assert hass.states.get(LAST).state == "received"
+
+
+async def test_a_silent_controller_lets_the_others_connect_between_its_attempts(
+    hass: HomeAssistant, mock_client: MagicMock
+) -> None:
+    silent = AppLightsDevice(hass, "88:C2:55:AE:17:C6", "000000")
+    healthy = AppLightsDevice(hass, ADDRESS, "000000")
+    order: list[str] = []
+
+    async def connect(_client_class, _device, address, **_kwargs):
+        order.append(address)
+        await asyncio.sleep(0)
+        if address == silent.address:
+            raise BleakError("Connection timed out")
+        return mock_client
+
+    with (
+        patch("custom_components.applights_ble.device.establish_connection", side_effect=connect),
+        patch(
+            "custom_components.applights_ble.device.bluetooth.async_last_service_info",
+            return_value=MODE2_INFO,
+        ),
+        patch(
+            "custom_components.applights_ble.device.bluetooth.async_ble_device_from_address",
+            return_value=MODE2_INFO.device,
+        ),
+    ):
+        mock_client.is_connected = False
+        results = await asyncio.gather(silent.verify_login(), healthy.verify_login(), return_exceptions=True)
+    assert isinstance(results[0], AppLightsError)
+    assert results[1] is None
+    # The healthy controller connects right after the first failed attempt, not after all three.
+    assert order == [silent.address, healthy.address, silent.address, silent.address]

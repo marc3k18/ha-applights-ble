@@ -10,7 +10,9 @@ MODEL = "AppLights Strings"
 
 DEFAULT_PASSWORD = "000000"
 
-IDLE_HOLD = 30  # seconds the connection stays open after a command
+# Seconds the connection stays open after a command. The Holiday script sends each scene twice,
+# about 28 to 30 s apart: 45 s keeps the second send on the same link.
+IDLE_HOLD = 45
 REFRESH_INTERVAL = 60  # seconds between signal strength refreshes
 
 PROGRAM_ON = 0x60

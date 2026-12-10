@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from homeassistant.components.light import ATTR_EFFECT, ATTR_HS_COLOR, DOMAIN as LIGHT_DOMAIN
 from homeassistant.config_entries import ConfigEntryState
@@ -24,10 +24,9 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache,
 )
 
-from custom_components.applights_ble.device import AppLightsDevice, AppLightsError
+from custom_components.applights_ble.device import AppLightsDevice, AppLightsError, rssi_to_percent
 from custom_components.applights_ble.diagnostics import async_get_config_entry_diagnostics
 from custom_components.applights_ble.protocol import program_payload, transform
-from custom_components.applights_ble.sensor import rssi_to_percent
 
 from .conftest import ADDRESS, MODE2_INFO, MODE3_ADDRESS, MODE3_INFO
 
@@ -177,7 +176,11 @@ async def test_connection_held_then_released(
     await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
     assert len(logins) == 1
+    # Still open 31 s later: the Holiday script sends its second round about 30 s after the first.
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done()
+    assert mock_client.disconnect.call_count == 0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=46))
     await hass.async_block_till_done()
     assert mock_client.disconnect.call_count == 1
 
@@ -294,6 +297,27 @@ async def test_signal_unknown_without_rssi(hass: HomeAssistant) -> None:
     assert rssi_to_percent(None) is None
     assert rssi_to_percent(-30) == 100
     assert rssi_to_percent(-120) == 0
+    # Steps of 5 %: -73 dBm is 54 %, shown as 55 %; -74 dBm is 52 %, shown as 50 %.
+    assert rssi_to_percent(-73) == 55
+    assert rssi_to_percent(-74) == 50
+
+
+async def test_small_signal_changes_write_no_state(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    device = setup_entry.runtime_data
+    calls: list[None] = []
+    device.async_add_listener(lambda: calls.append(None))
+    with patch.object(type(device), "rssi", new_callable=PropertyMock) as rssi:
+        rssi.return_value = -60
+        device.async_refresh()
+        assert len(calls) == 1
+        rssi.return_value = -61  # 78 % still shows 80 %
+        device.async_refresh()
+        assert len(calls) == 1
+        rssi.return_value = -64  # 72 % rounds to 70 %
+        device.async_refresh()
+        assert len(calls) == 2
 
 
 async def test_invalid_effect(

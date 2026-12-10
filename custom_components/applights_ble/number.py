@@ -37,6 +37,11 @@ class AppLightsSpeed(AppLightsEntity, NumberEntity, RestoreEntity):
         super().__init__(device, "speed")
         self._attr_native_value = None
 
+    @property
+    def available(self) -> bool:
+        """Return True while the controller is advertising, as for the light."""
+        return super().available and self._device.advertising
+
     async def async_added_to_hass(self) -> None:
         """Restore the last speed sent (the controller cannot report it)."""
         await super().async_added_to_hass()

@@ -55,6 +55,13 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Enable custom integrations."""
 
 
+@pytest.fixture(autouse=True)
+def no_connect_retry_delay() -> Generator[None]:
+    """No pause between two connection attempts in tests."""
+    with patch("custom_components.applights_ble.device.CONNECT_RETRY_DELAY", 0):
+        yield
+
+
 @pytest.fixture
 def mock_config_entry() -> MockConfigEntry:
     return MockConfigEntry(
