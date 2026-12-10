@@ -72,6 +72,7 @@ def mock_client() -> Generator[MagicMock]:
     client.is_connected = True
     client.write_gatt_char = AsyncMock()
     client.disconnect = AsyncMock()
+    client.read_gatt_char = AsyncMock(return_value=bytearray(b"BTM4\x00\x00"))
     char = MagicMock(properties=["read", "write", "notify"])
     client.services.get_characteristic = MagicMock(return_value=char)
     client.login_answer = bytes.fromhex("37a5")

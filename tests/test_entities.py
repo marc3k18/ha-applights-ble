@@ -218,7 +218,7 @@ async def test_login_failures(
     mock_client.login_answer = answer
     with (
         patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
-        patch("custom_components.applights_ble.device.LOGIN_RETRY_DELAY", 0),
+        patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
         pytest.raises(HomeAssistantError),
     ):
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
@@ -306,7 +306,10 @@ async def test_invalid_effect(
     mock_client.write_gatt_char.assert_not_called()
 
 
-async def test_cancelled_login_does_not_leave_session(hass: HomeAssistant, mock_client: MagicMock) -> None:
+async def test_cancelled_caller_does_not_cut_the_connection(
+    hass: HomeAssistant, mock_client: MagicMock
+) -> None:
+    """A script stopped during the login must not leave a half-open link: the command finishes."""
     mock_client.login_answer = None
     device = AppLightsDevice(hass, ADDRESS, "000000")
     with (
@@ -318,6 +321,8 @@ async def test_cancelled_login_does_not_leave_session(hass: HomeAssistant, mock_
             "custom_components.applights_ble.device.bluetooth.async_ble_device_from_address",
             return_value=MODE2_INFO.device,
         ),
+        patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.05),
+        patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
     ):
         task = hass.async_create_task(device.send_program(0x86))
         await asyncio.sleep(0)
@@ -325,12 +330,14 @@ async def test_cancelled_login_does_not_leave_session(hass: HomeAssistant, mock_
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert mock_client.disconnect.call_count == 1
+        # The work goes on: the first login times out, the second link answers.
         mock_client.login_answer = bytes.fromhex("37a5")
-        await device.send_program(0x60)
+        await device.async_shutdown()
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
+    programs = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 4]
     assert len(logins) == 2
-    await device.async_shutdown()
+    assert len(programs) == 1
+    assert device.status.result == "received"
 
 
 async def test_restore_unavailable_is_unknown(

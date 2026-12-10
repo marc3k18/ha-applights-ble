@@ -1,5 +1,6 @@
 """Product families of the app: names, menus, plain mode and per-product controls."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.components.light import (
@@ -14,8 +15,9 @@ from homeassistant.components.number import ATTR_VALUE, DOMAIN as NUMBER_DOMAIN,
 from homeassistant.const import ATTR_ENTITY_ID, CONF_ADDRESS, CONF_NAME, CONF_PASSWORD, SERVICE_TURN_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.applights_ble.const import DOMAIN, EFFECTS
 from custom_components.applights_ble.device import AppLightsDevice, AppLightsError
@@ -356,3 +358,23 @@ async def test_speed_error(hass: HomeAssistant, mock_client: MagicMock, radio) -
             {ATTR_ENTITY_ID: "number.applights_205f_speed", ATTR_VALUE: 3},
             blocking=True,
         )
+
+
+async def test_failed_speed_is_sent_again(hass: HomeAssistant, mock_client: MagicMock, radio) -> None:
+    from homeassistant.exceptions import HomeAssistantError  # noqa: PLC0415
+
+    entry = await _setup(hass, "SuperSpotLights")
+    speed = "number.applights_205f_speed"
+    original = mock_client.write_gatt_char.side_effect
+    mock_client.write_gatt_char.side_effect = AppLightsError("boom")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            NUMBER_DOMAIN, SERVICE_SET_VALUE, {ATTR_ENTITY_ID: speed, ATTR_VALUE: 4}, blocking=True
+        )
+    assert entry.runtime_data.pending is not None
+    mock_client.write_gatt_char.side_effect = original
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done()
+    assert mock_client.write_gatt_char.call_args.args[1] == transform(bytes([0x9E, 4]), ADDRESS, None)
+    assert hass.states.get(speed).state == "4.0"
+    assert await hass.config_entries.async_unload(entry.entry_id)

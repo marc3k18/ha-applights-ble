@@ -70,6 +70,23 @@
       "last_command_time": {
         "name": "Heure de la dernière commande"
       },
+      "failures": {
+        "name": "Échecs (24 h)",
+        "state_attributes": {
+          "retried": {
+            "name": "Sauvés par le 2e essai immédiat"
+          },
+          "recovered": {
+            "name": "Rattrapés en arrière-plan"
+          },
+          "last_failure": {
+            "name": "Dernier échec"
+          },
+          "last_recovery": {
+            "name": "Dernier rattrapage"
+          }
+        }
+      },
       "signal": {
         "name": "Force du signal"
       },

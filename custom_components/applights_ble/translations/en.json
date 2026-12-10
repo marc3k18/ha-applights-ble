@@ -70,6 +70,23 @@
       "last_command_time": {
         "name": "Last command time"
       },
+      "failures": {
+        "name": "Failures (24 h)",
+        "state_attributes": {
+          "retried": {
+            "name": "Saved by the immediate retry"
+          },
+          "recovered": {
+            "name": "Recovered in the background"
+          },
+          "last_failure": {
+            "name": "Last failure"
+          },
+          "last_recovery": {
+            "name": "Last recovery"
+          }
+        }
+      },
       "signal": {
         "name": "Signal strength"
       },

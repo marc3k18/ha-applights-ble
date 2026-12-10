@@ -1,4 +1,4 @@
-"""Sensors: last command, signal strength (%) and RSSI (dBm)."""
+"""Sensors: last command, failures of the last 24 hours, signal strength (%) and RSSI (dBm)."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -47,6 +47,17 @@ def _last_command_attrs(device: AppLightsDevice) -> dict[str, Any]:
     return {"command": status.command, "error": status.error}
 
 
+def _failure_attrs(device: AppLightsDevice) -> dict[str, Any]:
+    """Return how the failures of the last 24 hours ended."""
+    stats = device.stats
+    return {
+        "retried": stats.retried,
+        "recovered": stats.recovered,
+        "last_failure": stats.last_failure,
+        "last_recovery": stats.last_recovery,
+    }
+
+
 SENSORS: tuple[AppLightsSensorDescription, ...] = (
     AppLightsSensorDescription(
         key="last_command",
@@ -62,6 +73,14 @@ SENSORS: tuple[AppLightsSensorDescription, ...] = (
         device_class=SensorDeviceClass.TIMESTAMP,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda device: device.status.when,
+    ),
+    AppLightsSensorDescription(
+        key="failures",
+        translation_key="failures",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda device: device.stats.failures,
+        attrs_fn=_failure_attrs,
     ),
     AppLightsSensorDescription(
         key="signal",

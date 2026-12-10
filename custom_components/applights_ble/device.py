@@ -1,11 +1,13 @@
 """Bluetooth connection to one AppLights controller, held open briefly between commands."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections import deque
+from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
@@ -16,6 +18,7 @@ from bleak_retry_connector import (
 )
 from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
@@ -42,7 +45,10 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT = 5
-LOGIN_RETRY_DELAY = 1.0
+# A command that fails once the link is up (no answer to the login, GATT error) gets a second
+# try right away on a new link, after this pause. Most such failures do not happen twice.
+RETRY_DELAY = 1.0
+VERSION_READ_TIMEOUT = 5
 # bleak-retry-connector bounds each attempt itself. Never cancel it from outside: a connection cancelled
 # during service discovery can stay open in BlueZ, and a connected controller stops advertising.
 CONNECT_ATTEMPTS = 3
@@ -52,6 +58,8 @@ PROBE_ATTEMPTS = 1
 RECOVERY_DELAYS = (30, 60, 120, 300, 600)
 RECOVERY_ON_RETURN = 5
 PENDING_MAX_AGE = timedelta(hours=1)
+# Window of the failure counts shown by the failures sensor.
+STATS_WINDOW = timedelta(hours=24)
 
 RESULT_RECEIVED = "received"
 RESULT_REJECTED = "rejected"
@@ -84,6 +92,16 @@ class AppLightsLoginTimeout(AppLightsError):
     """The controller accepted the connection but never answered the login."""
 
 
+class AppLightsConnectError(AppLightsError):
+    """No link could be made (bleak-retry-connector already made all its attempts)."""
+
+
+def _consume_result(task: asyncio.Task[Any]) -> None:
+    """Retrieve the outcome of a task whose caller went away, so it is not logged as lost."""
+    if not task.cancelled():
+        task.exception()
+
+
 @dataclass(frozen=True)
 class PendingCommand:
     """A command that failed and is sent again once the controller answers."""
@@ -101,6 +119,17 @@ class CommandStatus:
     command: str | None = None
     error: str | None = None
     when: datetime | None = None
+
+
+@dataclass(frozen=True)
+class FailureStats:
+    """Failures of the last 24 hours, exposed by the failures sensor."""
+
+    failures: int = 0
+    retried: int = 0
+    recovered: int = 0
+    last_failure: datetime | None = None
+    last_recovery: datetime | None = None
 
 
 class AppLightsDevice:
@@ -124,13 +153,17 @@ class AppLightsDevice:
         self._login_future: asyncio.Future[bytes] | None = None
         self._listeners: list[Callable[[], None]] = []
         self._unavailable_logged = False
-        self._reused = False
-        self._last_snapshot: tuple[bool, int | None] | None = None
+        self._last_snapshot: tuple[bool, int | None, FailureStats] | None = None
         self.pending: PendingCommand | None = None
         self._recovery_step = 0
         self._cancel_recovery: CALLBACK_TYPE | None = None
         self._recovering = False
         self._closed = False
+        self.firmware: str | None = None
+        self._failures: deque[datetime] = deque()
+        self._retried: deque[datetime] = deque()
+        self._recoveries: deque[datetime] = deque()
+        self._resync: Callable[[], Callable[[], Awaitable[None]] | None] | None = None
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -145,9 +178,36 @@ class AppLightsDevice:
             listener()
 
     @callback
+    def async_set_resync(
+        self, resync: Callable[[], Callable[[], Awaitable[None]] | None]
+    ) -> Callable[[], None]:
+        """Register what to send when the controller advertises again after a gap."""
+        self._resync = resync
+
+        def _remove() -> None:
+            self._resync = None
+
+        return _remove
+
+    @property
+    def stats(self) -> FailureStats:
+        """Return the failures, immediate retries and recoveries of the last 24 hours."""
+        cutoff = dt_util.utcnow() - STATS_WINDOW
+        for times in (self._failures, self._retried, self._recoveries):
+            while times and times[0] < cutoff:
+                times.popleft()
+        return FailureStats(
+            failures=len(self._failures),
+            retried=len(self._retried),
+            recovered=len(self._recoveries),
+            last_failure=self._failures[-1] if self._failures else None,
+            last_recovery=self._recoveries[-1] if self._recoveries else None,
+        )
+
+    @callback
     def async_refresh(self) -> None:
-        """Write state only when presence or signal changed."""
-        snapshot = (self.advertising, self.rssi)
+        """Write state only when presence, signal or the failure counts changed."""
+        snapshot = (self.advertising, self.rssi, self.stats)
         if snapshot != self._last_snapshot:
             self._last_snapshot = snapshot
             self.async_notify_listeners()
@@ -158,6 +218,10 @@ class AppLightsDevice:
         if self._unavailable_logged:
             self._unavailable_logged = False
             _LOGGER.info("AppLights %s is advertising again", self.address)
+            if self.pending is None and self._resync is not None and (action := self._resync()):
+                # Back from a power cut: the controller runs its own last program, which may not be
+                # the one Home Assistant shows. Send the light's state again.
+                self.pending = PendingCommand("RESYNC", action, dt_util.utcnow())
             if self.connection_ok is False or self.pending is not None:
                 # Back in range: try again soon instead of waiting for the backoff.
                 self._recovery_step = 0
@@ -235,22 +299,41 @@ class AppLightsDevice:
 
     async def _send(self, build: Callable[[], bytes], label: str) -> None:
         """Write a command and record the outcome. build runs after login (mode known)."""
+        await self._shielded(self._send_locked(build, label))
+
+    async def _shielded[T](self, work: Coroutine[Any, Any, T]) -> T:
+        """Run Bluetooth work to its end even if the caller is cancelled.
+
+        A script stopped or restarted in the middle of a connection would otherwise cancel it
+        during service discovery or login, and BlueZ can keep that half-open link: a connected
+        controller stops advertising and stays silent until unplugged.
+        """
+        task = asyncio.ensure_future(work)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.done():
+                task.add_done_callback(_consume_result)
+            raise
+
+    async def _send_locked(self, build: Callable[[], bytes], label: str) -> None:
         async with self._lock:
             try:
                 try:
                     await self._async_write(build)
-                except AppLightsLoginTimeout:
-                    # Some controllers sometimes ignore a login; a new connection gets an answer.
-                    _LOGGER.debug("AppLights %s: no answer to the login, reconnecting once", self.address)
-                    await self._drop_connection()
-                    await asyncio.sleep(LOGIN_RETRY_DELAY)
-                    await self._async_write(build)
-                except BleakError, TimeoutError:
-                    if not self._reused:
+                except AppLightsAuthError, AppLightsConnectError:
+                    raise
+                except (AppLightsError, BleakError, TimeoutError) as err:
+                    if self._recovering:
+                        # Background attempts stay short; the next one comes with the backoff.
                         raise
-                    # A held connection can go stale; retry once on a fresh one.
+                    # The link was up: no answer to the login, a GATT error or a held link gone
+                    # stale. A new link almost always works; try once more right away.
+                    _LOGGER.debug("AppLights %s: %s, retrying on a new link", self.address, err)
                     await self._drop_connection()
+                    await asyncio.sleep(RETRY_DELAY)
                     await self._async_write(build)
+                    self._retried.append(dt_util.utcnow())
             except AppLightsAuthError as err:
                 await self._drop_connection()
                 self._stop_recovery()
@@ -260,6 +343,8 @@ class AppLightsDevice:
                 await self._drop_connection()
                 self.connection_ok = False
                 message = str(err) or type(err).__name__
+                if not self._recovering:
+                    self._failures.append(dt_util.utcnow())
                 self._record(RESULT_ERROR, label, message)
                 if not self._recovering:
                     self._schedule_recovery()
@@ -270,7 +355,6 @@ class AppLightsDevice:
 
     async def _async_write(self, build: Callable[[], bytes]) -> None:
         """Write one packet, connecting and logging in first if needed."""
-        self._reused = self._client is not None and self._client.is_connected
         client = await self._ensure_session()
         await client.write_gatt_char(WRITE_UUID, self._encode(build()), response=True)
 
@@ -280,6 +364,9 @@ class AppLightsDevice:
 
     async def verify_login(self) -> None:
         """Connect and log in once, then disconnect (used by the config flow)."""
+        await self._shielded(self._verify_login_locked())
+
+    async def _verify_login_locked(self) -> None:
         async with self._lock:
             try:
                 await self._ensure_session()
@@ -339,6 +426,7 @@ class AppLightsDevice:
     def _mark_answering(self) -> None:
         if self.connection_ok is False:
             _LOGGER.info("AppLights %s answers again", self.address)
+            self._recoveries.append(dt_util.utcnow())
         self.connection_ok = True
         self._recovery_step = 0
         if self._cancel_recovery is not None and self.pending is None:
@@ -385,6 +473,9 @@ class AppLightsDevice:
 
     async def _async_probe(self) -> None:
         """Connect and log in without sending a command; the link then idles out as usual."""
+        await self._shielded(self._probe_locked())
+
+    async def _probe_locked(self) -> None:
         async with self._lock:
             try:
                 await self._ensure_session()
@@ -405,7 +496,7 @@ class AppLightsDevice:
     def _ble_device(self) -> BLEDevice:
         device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
         if device is None:
-            raise AppLightsError("Controller is not advertising or is out of range")
+            raise AppLightsConnectError("Controller is not advertising or is out of range")
         return device
 
     async def _ensure_session(self) -> BleakClientWithServiceCache:
@@ -441,7 +532,28 @@ class AppLightsDevice:
                 raise
         self._client = client
         self._challenge = challenge
+        if self.firmware is None:
+            await self._async_read_firmware(client)
         return client
+
+    async def _async_read_firmware(self, client: BleakClientWithServiceCache) -> None:
+        """Read the firmware version (FFF6) once and show it on the device page."""
+        char = client.services.get_characteristic(VERSION_UUID)
+        if char is None or "read" not in char.properties:
+            return
+        try:
+            async with asyncio.timeout(VERSION_READ_TIMEOUT):
+                raw = bytes(await client.read_gatt_char(char))
+        except BleakError, TimeoutError:
+            _LOGGER.debug("AppLights %s: could not read the firmware version", self.address)
+            return
+        version = raw.split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+        if not version:
+            return
+        self.firmware = version
+        registry = dr.async_get(self.hass)
+        for entry in registry.async_get_devices(identifiers={(DOMAIN, self.address)}):
+            registry.async_update_device(entry.id, sw_version=version)
 
     async def _async_connect(self, *, use_cache: bool) -> BleakClientWithServiceCache:
         # Background attempts stay short so they never hold the adapter for long.
@@ -458,9 +570,10 @@ class AppLightsDevice:
         except Exception as err:
             # A failed attempt can leave a half-open link in BlueZ that silences the controller.
             await async_close_stale_links(self.address)
-            if isinstance(err, TimeoutError):
-                raise AppLightsError("Connection timed out") from err
-            raise
+            if isinstance(err, AppLightsConnectError):
+                raise
+            message = "Connection timed out" if isinstance(err, TimeoutError) else str(err)
+            raise AppLightsConnectError(message or type(err).__name__) from err
 
     async def _async_detect_plain(self, client: BleakClientWithServiceCache) -> bool:
         """Older LightShow controllers whose FFF6 does not read BTM2 talk without encryption."""
