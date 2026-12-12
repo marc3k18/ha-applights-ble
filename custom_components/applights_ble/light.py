@@ -1,6 +1,7 @@
 """AppLights light: on/off, the effect menu of each product, preset colors and brightness."""
 
 from collections.abc import Awaitable, Callable
+import logging
 from typing import Any
 
 from homeassistant.components.light import (
@@ -15,13 +16,15 @@ from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.util import color as color_util
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util import color as color_util, dt as dt_util
 
 from . import AppLightsConfigEntry
 from .const import COLOR_EFFECTS, COLORS, DOMAIN, EFFECTS as STRINGS_EFFECTS
-from .device import AppLightsDevice
+from .device import PENDING_MAX_AGE, AppLightsDevice
 from .entity import AppLightsEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1
 
@@ -50,6 +53,18 @@ def _nearest_color(hs_color: tuple[float, float]) -> str:
         _RGB_COLORS,
         key=lambda item: sum((a - b) ** 2 for a, b in zip(item[1], target, strict=True)),
     )[0]
+
+
+class PendingStoredData(ExtraStoredData):
+    """The failed light command kept across a restart of Home Assistant."""
+
+    def __init__(self, pending: dict[str, Any] | None) -> None:
+        """Keep the pending state, or None."""
+        self.pending = pending
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the data saved with the light state."""
+        return {"pending": self.pending}
 
 
 class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
@@ -102,7 +117,36 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
                 self._attr_effect = last.attributes[ATTR_EFFECT]
             if self._attr_color_mode == ColorMode.BRIGHTNESS:
                 self._attr_brightness = last.attributes.get(ATTR_BRIGHTNESS)
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            self._restore_pending(extra.as_dict().get("pending"))
         self.async_on_remove(self._device.async_set_resync(self._resync_action))
+
+    @property
+    def extra_restore_state_data(self) -> PendingStoredData:
+        """Save the failed command with the state, so a restart does not lose it."""
+        return PendingStoredData(self._device.pending_restore)
+
+    def _restore_pending(self, data: Any) -> None:
+        """Send again, after a restart, the command that failed before it (less than an hour old)."""
+        if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+            return
+        when = dt_util.parse_datetime(str(data.get("when")))
+        if when is None or dt_util.utcnow() - when > PENDING_MAX_AGE:
+            return
+        restore: dict[str, Any] = {"on": data["on"]}
+        action: Callable[[], Awaitable[None]]
+        if data["on"]:
+            effect = data.get("effect") if data.get("effect") in self._effects else None
+            brightness = data.get("brightness") if isinstance(data.get("brightness"), int) else None
+            restore |= {"effect": effect, "brightness": brightness}
+            action = lambda: self._async_turn_on(effect, brightness)  # noqa: E731
+        else:
+            action = self._async_turn_off
+        label = str(data.get("label") or ("ON" if data["on"] else "OFF"))
+        _LOGGER.info(
+            "AppLights %s: %s failed before the restart, sending it again", self._device.address, label
+        )
+        self._device.async_set_pending(action, label=label, restore=restore, when=when)
 
     def _resync_action(self) -> Callable[[], Awaitable[None]] | None:
         """Return the turn on to send again when the controller comes back, if the light is on.
@@ -127,7 +171,10 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         if ATTR_HS_COLOR in kwargs and self._color_wheel:
             effect = self._effect_for_color(_nearest_color(kwargs[ATTR_HS_COLOR]), effect)
         brightness = kwargs.get(ATTR_BRIGHTNESS)
-        await self._async_run(lambda: self._async_turn_on(effect, brightness))
+        await self._async_run(
+            lambda: self._async_turn_on(effect, brightness),
+            {"on": True, "effect": effect, "brightness": brightness},
+        )
 
     async def _async_turn_on(self, effect: str | None, brightness: int | None) -> None:
         """Send the commands of a turn on, then write the new state."""
@@ -148,7 +195,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the string off."""
-        await self._async_run(self._async_turn_off)
+        await self._async_run(self._async_turn_off, {"on": False})
 
     async def _async_turn_off(self) -> None:
         """Send the off command, then write the new state."""

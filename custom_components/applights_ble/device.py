@@ -16,6 +16,8 @@ from bleak_retry_connector import (
     BleakClientWithServiceCache,
     close_stale_connections_by_address,
     establish_connection,
+    get_connected_devices,
+    get_device,
 )
 from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
@@ -94,12 +96,40 @@ def _connect_lock(hass: HomeAssistant) -> asyncio.Lock:
     return domain_data.setdefault("connect_lock", asyncio.Lock())
 
 
-async def async_close_stale_links(address: str) -> None:
-    """Close any BlueZ link to the controller left from an earlier session or a failed attempt."""
+# How long Home Assistant's stop waits for a connection in progress before closing the link anyway.
+SHUTDOWN_LOCK_TIMEOUT = 10
+
+
+async def _async_open_links(address: str) -> int:
+    """Return how many BlueZ links to the controller are open (0 when unknown)."""
+    try:
+        if (device := await get_device(address)) is None:
+            return 0
+        return len(await get_connected_devices(device))
+    except Exception:
+        _LOGGER.debug("AppLights %s: could not list open links", address, exc_info=True)
+        return 0
+
+
+async def async_close_stale_links(address: str, *, report: bool = True) -> bool:
+    """Close any BlueZ link to the controller left from an earlier session or a failed attempt.
+
+    Return True if a link was open. With report, that is logged as a warning: a connected
+    controller stops advertising, so this is the trace of a controller that went silent.
+    """
+    links = await _async_open_links(address)
+    if links and report:
+        _LOGGER.warning(
+            "AppLights %s: closing %s Bluetooth link(s) left open; the controller does not "
+            "advertise while it stays connected",
+            address,
+            links,
+        )
     try:
         await close_stale_connections_by_address(address)
     except Exception:
         _LOGGER.debug("AppLights %s: could not close stale connections", address, exc_info=True)
+    return links > 0
 
 
 class AppLightsError(Exception):
@@ -126,11 +156,16 @@ def _consume_result(task: asyncio.Task[Any]) -> None:
 
 @dataclass(frozen=True)
 class PendingCommand:
-    """A command that failed and is sent again once the controller answers."""
+    """A command that failed and is sent again once the controller answers.
+
+    restore describes the wanted light state, so the command survives a restart of Home Assistant
+    (the light saves it with its state); None for commands that are not kept across restarts.
+    """
 
     label: str
     run: Callable[[], Awaitable[None]]
     when: datetime
+    restore: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -397,18 +432,54 @@ class AppLightsDevice:
                 await self._drop_connection()
 
     async def async_shutdown(self) -> None:
-        """Close the connection and stop background recovery."""
+        """Close the connection and stop background recovery.
+
+        The pending command is kept: the light saves it with its state when Home Assistant stops.
+        A link left open by a stop in the middle of a connection, or held for IDLE_HOLD, would keep
+        the controller connected to the adapter after the restart, and it would not advertise.
+        """
         self._closed = True
-        self._stop_recovery()
-        async with self._lock:
+        self._cancel_recovery_timer()
+        try:
+            async with asyncio.timeout(SHUTDOWN_LOCK_TIMEOUT):
+                await self._lock.acquire()
+        except TimeoutError:
+            _LOGGER.debug("AppLights %s: connection still busy at shutdown, closing it anyway", self.address)
             await self._drop_connection()
+        else:
+            try:
+                await self._drop_connection()
+            finally:
+                self._lock.release()
+        await async_close_stale_links(self.address, report=False)
 
     @callback
-    def async_set_pending(self, run: Callable[[], Awaitable[None]]) -> None:
+    def async_set_pending(
+        self,
+        run: Callable[[], Awaitable[None]],
+        *,
+        label: str | None = None,
+        restore: dict[str, Any] | None = None,
+        when: datetime | None = None,
+    ) -> None:
         """Remember the latest failed command; it is sent again when the controller answers."""
-        self.pending = PendingCommand(self.status.command or "command", run, dt_util.utcnow())
+        self.pending = PendingCommand(
+            label or self.status.command or "command", run, when or dt_util.utcnow(), restore
+        )
+        if self._closed:
+            return
         if self._cancel_recovery is None and not self._recovery_running:
             self._schedule_recovery()
+
+    @property
+    def pending_restore(self) -> dict[str, Any] | None:
+        """Return the pending light state to save across a restart, with its time, if any."""
+        pending = self.pending
+        if pending is None or pending.restore is None:
+            return None
+        if dt_util.utcnow() - pending.when > PENDING_MAX_AGE:
+            return None
+        return {**pending.restore, "label": pending.label, "when": pending.when.isoformat()}
 
     @callback
     def async_clear_pending(self) -> None:
@@ -438,10 +509,14 @@ class AppLightsDevice:
         )
 
     @callback
-    def _stop_recovery(self) -> None:
+    def _cancel_recovery_timer(self) -> None:
         if self._cancel_recovery is not None:
             self._cancel_recovery()
             self._cancel_recovery = None
+
+    @callback
+    def _stop_recovery(self) -> None:
+        self._cancel_recovery_timer()
         self._recovery_step = 0
         self.pending = None
 
@@ -562,7 +637,7 @@ class AppLightsDevice:
     async def _async_open(self, challenge: int | None) -> BleakClientWithServiceCache:
         """Make one connection attempt and log in. Runs under the shared connection lock."""
         # A link the adapter kept from an earlier session would be reused and never answer the login.
-        await async_close_stale_links(self.address)
+        await async_close_stale_links(self.address, report=not _RECOVERING.get())
         client = await self._async_connect(use_cache=True)
         if client.services.get_characteristic(WRITE_UUID) is None:
             _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
@@ -615,7 +690,7 @@ class AppLightsDevice:
             )
         except Exception as err:
             # A failed attempt can leave a half-open link in BlueZ that silences the controller.
-            await async_close_stale_links(self.address)
+            await async_close_stale_links(self.address, report=not _RECOVERING.get())
             if isinstance(err, AppLightsConnectError):
                 raise
             message = "Connection timed out" if isinstance(err, TimeoutError) else str(err)
