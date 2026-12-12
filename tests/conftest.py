@@ -104,6 +104,7 @@ def mock_client() -> Generator[MagicMock]:
         patch(
             "custom_components.applights_ble.device.close_stale_connections_by_address", AsyncMock()
         ) as close_stale,
+        patch("custom_components.applights_ble.device.get_device", AsyncMock(return_value=None)),
     ):
         client.close_stale = close_stale
         yield client

@@ -204,7 +204,8 @@ async def test_unload_cancels_recovery(
     device: AppLightsDevice = setup_entry.runtime_data
     assert await hass.config_entries.async_unload(setup_entry.entry_id)
     assert not device.recovery_scheduled
-    assert device.pending is None
+    # Kept for the restore data saved at shutdown, but no longer retried.
+    assert device.pending is not None
     device.async_set_pending(AsyncMock())
     assert not device.recovery_scheduled
 

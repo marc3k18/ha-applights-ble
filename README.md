@@ -79,6 +79,10 @@ internally. The integration detects them and ignores the password you enter.
   after it comes back in range). The last failed light command, if under an hour old, is then sent
   again and the light state updated. Any newer command replaces it. A command sent while a
   background attempt runs still gets its three attempts and its immediate second try.
+- Kept across restarts: a light command that failed (under an hour old) is saved with the light
+  state when Home Assistant stops, and sent again once the controller answers after the restart.
+- Clean stop: when Home Assistant stops, the connection is closed, even one still in progress, so
+  the controller is not left connected to the adapter (a connected controller does not advertise).
 - Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
   effect sent again. A light shown off is left alone.
 - Failures sensor: failed commands of the last 24 hours, with how many the immediate retry saved and
@@ -264,8 +268,10 @@ automation:
 - **Commands fail or the signal is low.** Move the adapter or an ESPHome Bluetooth proxy closer.
   A signal below about 30 % is unreliable.
 - **A controller stops advertising after a restart.** A controller still connected to the adapter
-  does not advertise. The integration closes such leftover links when a connection fails and while
-  the device is not found at startup; unplugging the lights for a few seconds also frees them.
+  does not advertise. The integration closes its link when Home Assistant stops, and closes such
+  leftover links when a connection fails and while the device is not found at startup. Each
+  leftover link it finds is logged as a warning ("Bluetooth link(s) left open"). Unplugging the
+  lights for a few seconds also frees them.
 - **A light stays unreachable.** The diagnostics download shows the recovery state and Home
   Assistant's own explanation of why the controller cannot be reached (no connectable adapter,
   no free connection slot, and so on).
