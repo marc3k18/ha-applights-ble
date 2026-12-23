@@ -1,12 +1,14 @@
+# Bluetooth libraries pinned to the versions of Home Assistant's bluetooth manifest (2026.10):
+# newer habluetooth releases break pytest-homeassistant-custom-component's fixtures.
 pytest-homeassistant-custom-component
 pytest-cov
 ruff
 aiousbwatcher
-bleak
-bleak-retry-connector
-bluetooth-adapters
-bluetooth-auto-recovery
-bluetooth-data-tools
-dbus-fast
-habluetooth
+bleak==3.0.2
+bleak-retry-connector==4.7.1
+bluetooth-adapters==2.4.0
+bluetooth-auto-recovery==1.6.4
+bluetooth-data-tools==1.29.24
+dbus-fast==5.0.22
+habluetooth==7.1.2
 serialx

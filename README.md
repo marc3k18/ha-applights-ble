@@ -81,6 +81,10 @@ internally. The integration detects them and ignores the password you enter.
   background attempt runs still gets its three attempts and its immediate second try.
 - Kept across restarts: a light command that failed (under an hour old) is saved with the light
   state when Home Assistant stops, and sent again once the controller answers after the restart.
+- Silent controller freed: when a controller that failed stops advertising, the integration looks
+  for a Bluetooth link the adapter kept open to it (this happens after the adapter crashes) and
+  closes it, then checks again on the same schedule. Without this, the controller stays silent
+  until Home Assistant restarts.
 - Clean stop: when Home Assistant stops, the connection is closed, even one still in progress, so
   the controller is not left connected to the adapter (a connected controller does not advertise).
 - Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
@@ -267,9 +271,10 @@ automation:
   adapter or proxy is within range. The controller only advertises when no phone is connected.
 - **Commands fail or the signal is low.** Move the adapter or an ESPHome Bluetooth proxy closer.
   A signal below about 30 % is unreliable.
-- **A controller stops advertising after a restart.** A controller still connected to the adapter
-  does not advertise. The integration closes its link when Home Assistant stops, and closes such
-  leftover links when a connection fails and while the device is not found at startup. Each
+- **A controller stops advertising after a restart or an adapter crash.** A controller still
+  connected to the adapter does not advertise. The integration closes its link when Home Assistant
+  stops, and closes such leftover links when a connection fails, while the device is not found at
+  startup, and while a controller that failed stays silent. Each
   leftover link it finds is logged as a warning ("Bluetooth link(s) left open"). Unplugging the
   lights for a few seconds also frees them.
 - **A light stays unreachable.** The diagnostics download shows the recovery state and Home
