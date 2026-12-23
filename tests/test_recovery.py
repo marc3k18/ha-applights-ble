@@ -175,7 +175,8 @@ async def test_no_attempt_while_not_advertising_then_soon_after_return(
         device.async_handle_unavailable()
         await _advance(hass, 31)
     assert _programs(mock_client) == []
-    assert not device.recovery_scheduled
+    # No connection attempt, but it keeps checking for links that keep the controller silent.
+    assert device.recovery_scheduled
     assert device.pending is not None
 
     device.async_handle_advertisement()
@@ -412,3 +413,55 @@ async def test_command_during_recovery_keeps_its_own_attempts(
     # One background attempt, then the three attempts of the command, counted as a failure.
     assert calls == 4
     assert device.stats.failures == 2
+
+
+async def test_links_left_open_are_closed_while_the_controller_is_silent(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """After an adapter crash BlueZ can keep a link that silences the controller for hours."""
+    await _fail_off(hass)
+    device: AppLightsDevice = setup_entry.runtime_data
+    mock_client.close_stale.reset_mock()
+    with (
+        patch(PRESENT, return_value=False),
+        patch("custom_components.applights_ble.device._async_open_links", AsyncMock(return_value=1)),
+    ):
+        device.async_handle_unavailable()
+        await hass.async_block_till_done()
+        assert mock_client.close_stale.await_count == 1
+        assert "closing 1 Bluetooth link(s) left open" in caplog.text
+        await _advance(hass, 31)
+        assert mock_client.close_stale.await_count == 2
+        await _advance(hass, 61)
+        assert mock_client.close_stale.await_count == 3
+    assert _programs(mock_client) == []
+
+    device.async_handle_advertisement()
+    await _advance(hass, 6)
+    assert len(_programs(mock_client)) == 1
+    assert hass.states.get(LIGHT).state == STATE_OFF
+
+
+async def test_silent_controller_that_answers_is_not_checked(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    """Nothing failed: a controller that stops advertising is just unplugged, no check is scheduled."""
+    device: AppLightsDevice = setup_entry.runtime_data
+    with patch(PRESENT, return_value=False):
+        device.async_handle_unavailable()
+        await hass.async_block_till_done()
+        await _advance(hass, 700)
+    assert not device.recovery_scheduled
+
+
+async def test_own_session_is_not_closed_as_a_stale_link(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    device: AppLightsDevice = setup_entry.runtime_data
+    mock_client.close_stale.reset_mock()
+    assert await device._async_release_links() is False
+    mock_client.close_stale.assert_not_awaited()

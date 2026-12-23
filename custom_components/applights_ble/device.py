@@ -291,7 +291,24 @@ class AppLightsDevice:
         if not self._unavailable_logged:
             self._unavailable_logged = True
             _LOGGER.info("AppLights %s stopped advertising (unplugged or out of range)", self.address)
+            if not self._closed:
+                # A link BlueZ kept open (after an adapter crash, for one) silences the controller.
+                self.hass.async_create_background_task(
+                    self._async_release_links(), f"applights_release_links_{self.address}"
+                )
         self.async_refresh()
+
+    async def _async_release_links(self) -> bool:
+        """Close the links BlueZ kept to a silent controller; return True if one was open.
+
+        Our own session is left alone: the shared lock waits for any connection in progress.
+        """
+        if self._closed:
+            return False
+        async with self._lock:
+            if self._closed or (self._client is not None and self._client.is_connected):
+                return False
+            return await async_close_stale_links(self.address)
 
     def _service_info(self) -> bluetooth.BluetoothServiceInfoBleak | None:
         """Return the latest advertisement, if any."""
@@ -541,8 +558,15 @@ class AppLightsDevice:
     async def _async_recover(self, _now: datetime | None = None) -> None:
         """Reconnect a controller that stopped answering, then send the failed command again."""
         self._cancel_recovery = None
-        if self._closed or not self.advertising:
-            # Out of range or unplugged: its next advertisement starts a new attempt.
+        if self._closed:
+            return
+        if not self.advertising:
+            # Unplugged, out of range, or held silent by a link BlueZ kept open: close such links
+            # and check again later. Its next advertisement starts a new attempt right away.
+            if self.connection_ok is False or self.pending is not None:
+                await self._async_release_links()
+                self._recovery_step += 1
+                self._schedule_recovery()
             return
         pending = self._take_pending()
         if self.connection_ok is not False and pending is None:
