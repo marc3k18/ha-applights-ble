@@ -6,7 +6,8 @@
         "state": {
           "received": "mdi:check-circle-outline",
           "rejected": "mdi:lock-alert-outline",
-          "error": "mdi:alert-circle-outline"
+          "error": "mdi:alert-circle-outline",
+          "waiting": "mdi:clock-outline"
         }
       },
       "signal": {

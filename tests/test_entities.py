@@ -195,11 +195,14 @@ async def test_restore_state(hass: HomeAssistant, mock_config_entry: MockConfigE
     assert state.attributes[ATTR_EFFECT] == "Halloween : Sparkle"
 
 
-async def test_unavailable_when_not_advertising(hass: HomeAssistant, setup_entry: MockConfigEntry) -> None:
+async def test_light_stays_available_when_not_advertising(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
     with patch("custom_components.applights_ble.device.bluetooth.async_address_present", return_value=False):
         setup_entry.runtime_data.async_handle_unavailable()
         await hass.async_block_till_done()
-        assert hass.states.get(LIGHT).state == "unavailable"
+        # Home Assistant would drop the commands sent to an unavailable light.
+        assert hass.states.get(LIGHT).state == "unknown"
         assert hass.states.get(REACHABLE).state == STATE_OFF
         assert hass.states.get(SIGNAL).state == "unknown"
 
@@ -356,6 +359,8 @@ async def test_cancelled_caller_does_not_cut_the_connection(
             await task
         # The work goes on: the first login times out, the second link answers.
         mock_client.login_answer = bytes.fromhex("37a5")
+        async with device._lock:
+            pass
         await device.async_shutdown()
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
     programs = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 4]

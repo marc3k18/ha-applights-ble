@@ -56,7 +56,8 @@
         "state": {
           "received": "Received",
           "rejected": "Rejected",
-          "error": "Error"
+          "error": "Error",
+          "waiting": "Waiting"
         },
         "state_attributes": {
           "command": {

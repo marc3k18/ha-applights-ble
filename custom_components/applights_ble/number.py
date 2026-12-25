@@ -39,7 +39,7 @@ class AppLightsSpeed(AppLightsEntity, NumberEntity, RestoreEntity):
 
     @property
     def available(self) -> bool:
-        """Return True while the controller is advertising, as for the light."""
+        """Return True while the controller is advertising."""
         return super().available and self._device.advertising
 
     async def async_added_to_hass(self) -> None:

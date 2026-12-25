@@ -70,6 +70,8 @@ class PendingStoredData(ExtraStoredData):
 class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
     """One AppLights light string."""
 
+    # Always available: Home Assistant drops the commands sent to an unavailable light, and the light
+    # would then get its old state back on its return. The Reachable sensor tells when it is gone.
     _attr_name = None
     _attr_assumed_state = True
     _attr_supported_features = LightEntityFeature.EFFECT
@@ -92,11 +94,6 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
         self._attr_color_mode = mode
         self._attr_supported_color_modes = {mode}
         self._attr_brightness = None
-
-    @property
-    def available(self) -> bool:
-        """Return True while the controller is advertising."""
-        return super().available and self._device.advertising
 
     @property
     def hs_color(self) -> tuple[float, float] | None:
@@ -170,10 +167,15 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
             )
         if ATTR_HS_COLOR in kwargs and self._color_wheel:
             effect = self._effect_for_color(_nearest_color(kwargs[ATTR_HS_COLOR]), effect)
+        pending = self._device.pending
+        if effect is None and pending is not None and pending.restore is not None:
+            # A plain "on" must not lose the effect of the command still waiting to be sent.
+            effect = pending.restore.get("effect")
         brightness = kwargs.get(ATTR_BRIGHTNESS)
         await self._async_run(
             lambda: self._async_turn_on(effect, brightness),
             {"on": True, "effect": effect, "brightness": brightness},
+            effect or "ON",
         )
 
     async def _async_turn_on(self, effect: str | None, brightness: int | None) -> None:
@@ -195,7 +197,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the string off."""
-        await self._async_run(self._async_turn_off, {"on": False})
+        await self._async_run(self._async_turn_off, {"on": False}, "OFF")
 
     async def _async_turn_off(self) -> None:
         """Send the off command, then write the new state."""
