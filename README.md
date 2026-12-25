@@ -73,7 +73,11 @@ internally. The integration detects them and ignores the password you enter.
 - Immediate second try: a command that fails once the link is up (no answer to the login, GATT
   error) is sent again right away on a new link.
 - Commands always run to their end, even when the script that sent them is stopped, so no
-  half-open Bluetooth link is left behind.
+  half-open Bluetooth link is left behind. The light state follows, and a command that fails that
+  way is caught up like any other.
+- The latest command wins: a light command sent while the controller is silent (unplugged, out of
+  range, adapter crash) waits for its return instead of being lost, and an older failed command is
+  never sent again after a newer one.
 - Automatic recovery: when a controller stops answering but still advertises, the integration
   reconnects in the background (after 30 s, 1 min, 2 min, 5 min, then every 10 min, and 5 s
   after it comes back in range). The last failed light command, if under an hour old, is then sent
@@ -87,8 +91,9 @@ internally. The integration detects them and ignores the password you enter.
   until Home Assistant restarts.
 - Clean stop: when Home Assistant stops, the connection is closed, even one still in progress, so
   the controller is not left connected to the adapter (a connected controller does not advertise).
+  No new connection starts once the stop or a reload has begun.
 - Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
-  effect sent again. A light shown off is left alone.
+  effect sent again, unless a newer command is waiting. A light shown off is left alone.
 - Failures sensor: failed commands of the last 24 hours, with how many the immediate retry saved and
   how many the background recovery caught up.
 - Firmware version on the device page.
@@ -134,7 +139,8 @@ repository of type **Integration** in HACS.
    You can also use **Add integration > AppLights Bluetooth**.
 3. Enter the controller password. The factory password is `000000`.
 
-If the password is changed later in the phone app, Home Assistant asks for the new one.
+If the password is changed later in the phone app, Home Assistant asks for the new one, even when
+a background attempt is the first to find out.
 
 ## Entities
 
@@ -144,8 +150,8 @@ Bluetooth address). Rename it to anything you like.
 | Entity | Example ID | Description |
 | --- | --- | --- |
 | Light | `light.applights_205f` | On, off, effect, and color or brightness depending on the product |
-| Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only; unavailable, like the light, while the controller is not seen) |
-| Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password) or `Error`, with the command and the error as attributes |
+| Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only; unavailable while the controller is not seen) |
+| Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password), `Error` or `Waiting` (controller silent, sent on its return), with the command and the error as attributes |
 | Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
 | Failures (24 h) | `sensor.applights_205f_failures_24_h` | Commands that failed in the last 24 hours, with `retried` (saved by the immediate second try), `recovered`, `last_failure` and `last_recovery` attributes (diagnostic, counts start again at each restart) |
 | Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % in steps of 5 % (diagnostic) |
@@ -163,7 +169,9 @@ entities are written only when it moves by a step, when the controller appears o
 when the failure counts change. The RSSI sensor follows the same rhythm.
 
 Home Assistant marks a Bluetooth device as gone after a few minutes without advertisements. At
-that point the light becomes unavailable, Reachable turns off, and a line is written to the log.
+that point Reachable turns off and a line is written to the log. The light stays available with its
+last known state, because Home Assistant drops the commands sent to an unavailable light: use
+Reachable, not the light, to know whether a controller is gone.
 Another line is logged when the controller comes back.
 
 ## Effects

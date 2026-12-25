@@ -5,7 +5,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -70,6 +70,7 @@ STATS_WINDOW = timedelta(hours=24)
 RESULT_RECEIVED = "received"
 RESULT_REJECTED = "rejected"
 RESULT_ERROR = "error"
+RESULT_WAITING = "waiting"
 
 # True inside a background recovery attempt. A context variable, not an attribute of the device:
 # a command sent while a recovery runs is a full command (three connection attempts, immediate
@@ -212,6 +213,9 @@ class AppLightsDevice:
         self._unavailable_logged = False
         self._last_snapshot: tuple[bool, int | None, FailureStats] | None = None
         self.pending: PendingCommand | None = None
+        self._command_id = 0
+        # Called when a background attempt finds that the password was changed.
+        self.on_password_rejected: Callable[[], None] | None = None
         self._recovery_step = 0
         self._cancel_recovery: CALLBACK_TYPE | None = None
         self._recovery_running = False
@@ -275,7 +279,11 @@ class AppLightsDevice:
         if self._unavailable_logged:
             self._unavailable_logged = False
             _LOGGER.info("AppLights %s is advertising again", self.address)
-            if self.pending is None and self._resync is not None and (action := self._resync()):
+            if self.pending is not None:
+                # The latest state asked for: it holds however long the controller was away, just as
+                # the state sent again below. Its age counts from now.
+                self.pending = replace(self.pending, when=dt_util.utcnow())
+            elif self._resync is not None and (action := self._resync()):
                 # Back from a power cut: the controller runs its own last program, which may not be
                 # the one Home Assistant shows. Send the light's state again.
                 self.pending = PendingCommand("RESYNC", action, dt_util.utcnow())
@@ -318,6 +326,11 @@ class AppLightsDevice:
     def advertising(self) -> bool:
         """Return True while the controller is advertising."""
         return bluetooth.async_address_present(self.hass, self.address, connectable=True)
+
+    @property
+    def silent(self) -> bool:
+        """Return True if no command can be sent now: not advertising, and no open connection."""
+        return not self.advertising and (self._client is None or not self._client.is_connected)
 
     @property
     def reachable(self) -> bool:
@@ -373,9 +386,9 @@ class AppLightsDevice:
 
     async def _send(self, build: Callable[[], bytes], label: str) -> None:
         """Write a command and record the outcome. build runs after login (mode known)."""
-        await self._shielded(self._send_locked(build, label))
+        await self.async_shielded(self._send_locked(build, label))
 
-    async def _shielded[T](self, work: Coroutine[Any, Any, T]) -> T:
+    async def async_shielded[T](self, work: Coroutine[Any, Any, T]) -> T:
         """Run Bluetooth work to its end even if the caller is cancelled.
 
         A script stopped or restarted in the middle of a connection would otherwise cancel it
@@ -384,11 +397,13 @@ class AppLightsDevice:
         """
         task = asyncio.ensure_future(work)
         try:
-            return await asyncio.shield(task)
+            # Not asyncio.shield: it logs the error of a task whose caller went away as unhandled.
+            await asyncio.wait([task])
         except asyncio.CancelledError:
             if not task.done():
                 task.add_done_callback(_consume_result)
             raise
+        return task.result()
 
     async def _send_locked(self, build: Callable[[], bytes], label: str) -> None:
         async with self._lock:
@@ -439,7 +454,7 @@ class AppLightsDevice:
 
     async def verify_login(self) -> None:
         """Connect and log in once, then disconnect (used by the config flow)."""
-        await self._shielded(self._verify_login_locked())
+        await self.async_shielded(self._verify_login_locked())
 
     async def _verify_login_locked(self) -> None:
         async with self._lock:
@@ -499,9 +514,25 @@ class AppLightsDevice:
         return {**pending.restore, "label": pending.label, "when": pending.when.isoformat()}
 
     @callback
-    def async_clear_pending(self) -> None:
-        """Forget the failed command: a newer one replaces it."""
+    def async_new_command(self) -> int:
+        """Forget the failed command, which a newer one replaces; return the id of the newer one."""
         self.pending = None
+        self._command_id += 1
+        return self._command_id
+
+    @callback
+    def async_is_latest(self, command_id: int) -> bool:
+        """Return True if no command was asked for after this one."""
+        return command_id == self._command_id
+
+    @callback
+    def async_hold_command(
+        self, run: Callable[[], Awaitable[None]], label: str, restore: dict[str, Any] | None
+    ) -> None:
+        """Keep a command asked for while the controller is silent; it is sent when it comes back."""
+        _LOGGER.info("AppLights %s is not advertising, %s waits for its return", self.address, label)
+        self.async_set_pending(run, label=label, restore=restore)
+        self._record(RESULT_WAITING, label, None)
 
     @property
     def next_recovery_delay(self) -> int:
@@ -571,6 +602,7 @@ class AppLightsDevice:
         pending = self._take_pending()
         if self.connection_ok is not False and pending is None:
             return
+        command_id = self._command_id
         self._recovery_running = True
         token = _RECOVERING.set(True)
         try:
@@ -581,10 +613,12 @@ class AppLightsDevice:
                 await self._async_probe()
         except AppLightsAuthError:
             self._stop_recovery()
+            if self.on_password_rejected is not None and not self._closed:
+                self.on_password_rejected()
         except (AppLightsError, BleakError, TimeoutError) as err:
             _LOGGER.debug("AppLights %s: recovery attempt failed: %s", self.address, err)
             self.connection_ok = False
-            if pending is not None and self.pending is None:
+            if pending is not None and self.pending is None and self.async_is_latest(command_id):
                 self.pending = pending
             self._recovery_step += 1
             self._schedule_recovery()
@@ -597,7 +631,7 @@ class AppLightsDevice:
 
     async def _async_probe(self) -> None:
         """Connect and log in without sending a command; the link then idles out as usual."""
-        await self._shielded(self._probe_locked())
+        await self.async_shielded(self._probe_locked())
 
     async def _probe_locked(self) -> None:
         async with self._lock:
@@ -623,7 +657,13 @@ class AppLightsDevice:
             raise AppLightsConnectError("Controller is not advertising or is out of range")
         return device
 
+    def _raise_if_closed(self) -> None:
+        """Refuse to connect after a stop or a reload: nothing would close that link."""
+        if self._closed:
+            raise AppLightsConnectError("The integration is stopping")
+
     async def _ensure_session(self) -> BleakClientWithServiceCache:
+        self._raise_if_closed()
         if self._client is not None and self._client.is_connected:
             self._cancel_idle()
             return self._client
@@ -635,6 +675,7 @@ class AppLightsDevice:
             # One connection at a time across controllers, but only for one attempt: between two
             # attempts, the other controllers get their turn.
             async with _connect_lock(self.hass):
+                self._raise_if_closed()
                 # Mode 3 controllers expect the anti-replay byte from their latest advertisement,
                 # read again for each attempt.
                 info = self._service_info()
@@ -652,6 +693,11 @@ class AppLightsDevice:
             _LOGGER.debug("AppLights %s: connection attempt %s failed, trying again", self.address, attempt)
             attempt += 1
             await asyncio.sleep(CONNECT_RETRY_DELAY)
+        if self._closed:
+            # Stopped while this connection was being made.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            self._raise_if_closed()
         self._client = client
         self._challenge = challenge
         if self.firmware is None:
@@ -772,6 +818,8 @@ class AppLightsDevice:
             self._cancel_idle()
 
     def _schedule_idle(self) -> None:
+        if self._closed:
+            return
         self._cancel_idle()
         self._cancel_idle_timer = async_call_later(self.hass, IDLE_HOLD, self._async_idle_timeout)
 

@@ -16,14 +16,21 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AppLightsConfigEntry
-from .device import RESULT_ERROR, RESULT_RECEIVED, RESULT_REJECTED, AppLightsDevice, rssi_to_percent
+from .device import (
+    RESULT_ERROR,
+    RESULT_RECEIVED,
+    RESULT_REJECTED,
+    RESULT_WAITING,
+    AppLightsDevice,
+    rssi_to_percent,
+)
 from .entity import AppLightsEntity
 
 PARALLEL_UPDATES = 0
 
 type SensorValue = str | int | datetime | None
 
-COMMAND_RESULTS = [RESULT_RECEIVED, RESULT_REJECTED, RESULT_ERROR]
+COMMAND_RESULTS = [RESULT_RECEIVED, RESULT_REJECTED, RESULT_ERROR, RESULT_WAITING]
 
 
 @dataclass(frozen=True, kw_only=True)

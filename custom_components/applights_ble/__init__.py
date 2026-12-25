@@ -34,6 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) ->
     if name is None and (info := bluetooth.async_last_service_info(hass, address.upper(), connectable=True)):
         name = info.name
     device = AppLightsDevice(hass, address, entry.data[CONF_PASSWORD], name)
+    device.on_password_rejected = lambda: entry.async_start_reauth(hass)
     entry.runtime_data = device
 
     @callback

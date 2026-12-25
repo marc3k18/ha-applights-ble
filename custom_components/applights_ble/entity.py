@@ -36,15 +36,29 @@ class AppLightsEntity(Entity):
         self.async_on_remove(self._device.async_add_listener(self.async_write_ha_state))
 
     async def _async_run(
-        self, action: Callable[[], Awaitable[None]], restore: dict[str, Any] | None = None
+        self,
+        action: Callable[[], Awaitable[None]],
+        restore: dict[str, Any] | None = None,
+        label: str = "command",
     ) -> None:
         """Run a command and turn its errors into translated Home Assistant errors.
 
         A command that fails for lack of connection is kept and sent again, state included,
-        once the controller answers; a newer command replaces it. restore, the wanted state,
-        keeps it across a restart of Home Assistant.
+        once the controller answers; a newer command replaces it. A command for a silent controller
+        is kept the same way, without an error. restore, the wanted state, keeps it across a restart
+        of Home Assistant.
         """
-        self._device.async_clear_pending()
+        command_id = self._device.async_new_command()
+        if self._device.silent:
+            self._device.async_hold_command(action, label, restore)
+            return
+        # Shielded as a whole: when the script that sent the command is stopped, the command still
+        # runs to its end, so its outcome (state, or failure to catch up) must be recorded too.
+        await self._device.async_shielded(self._async_run_command(action, restore, command_id))
+
+    async def _async_run_command(
+        self, action: Callable[[], Awaitable[None]], restore: dict[str, Any] | None, command_id: int
+    ) -> None:
         try:
             await action()
         except AppLightsAuthError as err:
@@ -52,5 +66,6 @@ class AppLightsEntity(Entity):
                 self.platform.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_auth") from err
         except AppLightsError as err:
-            self._device.async_set_pending(action, restore=restore)
+            if self._device.async_is_latest(command_id):
+                self._device.async_set_pending(action, restore=restore)
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed") from err
