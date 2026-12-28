@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["resend: turn on the option that sends old commands again"]
 
 [tool.ruff]
 line-length = 110

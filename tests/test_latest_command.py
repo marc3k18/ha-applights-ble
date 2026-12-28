@@ -47,6 +47,7 @@ async def _silent_then_back(
     await _advance(hass, 6)
 
 
+@pytest.mark.resend
 async def test_off_while_silent_is_sent_on_return(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -61,6 +62,7 @@ async def test_off_while_silent_is_sent_on_return(
     assert device.stats.failures == 0
 
 
+@pytest.mark.resend
 async def test_effect_while_silent_is_sent_on_return(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -71,6 +73,7 @@ async def test_effect_while_silent_is_sent_on_return(
     assert hass.states.get(LIGHT).attributes["effect"] == NEW
 
 
+@pytest.mark.resend
 async def test_plain_on_keeps_the_waiting_effect(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -79,6 +82,7 @@ async def test_plain_on_keeps_the_waiting_effect(
     assert hass.states.get(LIGHT).attributes["effect"] == NEW
 
 
+@pytest.mark.resend
 async def test_command_waits_longer_than_an_hour_for_a_silent_controller(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock, freezer
 ) -> None:

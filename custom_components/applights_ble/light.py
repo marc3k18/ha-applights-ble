@@ -70,8 +70,8 @@ class PendingStoredData(ExtraStoredData):
 class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
     """One AppLights light string."""
 
-    # Always available: Home Assistant drops the commands sent to an unavailable light, and the light
-    # would then get its old state back on its return. The Reachable sensor tells when it is gone.
+    # Always available: Home Assistant silently drops the commands sent to an unavailable light. Here
+    # they fail with an error, or wait with the resend option. The Reachable sensor tells it is gone.
     _attr_name = None
     _attr_assumed_state = True
     _attr_supported_features = LightEntityFeature.EFFECT
@@ -114,7 +114,7 @@ class AppLightsLight(AppLightsEntity, LightEntity, RestoreEntity):
                 self._attr_effect = last.attributes[ATTR_EFFECT]
             if self._attr_color_mode == ColorMode.BRIGHTNESS:
                 self._attr_brightness = last.attributes.get(ATTR_BRIGHTNESS)
-        if (extra := await self.async_get_last_extra_data()) is not None:
+        if self._device.resend and (extra := await self.async_get_last_extra_data()) is not None:
             self._restore_pending(extra.as_dict().get("pending"))
         self.async_on_remove(self._device.async_set_resync(self._resync_action))
 

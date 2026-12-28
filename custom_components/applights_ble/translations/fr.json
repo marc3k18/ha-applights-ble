@@ -44,6 +44,19 @@
       "reauth_successful": "Mot de passe mis à jour."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "data": {
+          "resend": "Renvoyer l'état de la lumière automatiquement"
+        },
+        "data_description": {
+          "resend": "Quand un boîtier revient après une absence, son dernier effet est renvoyé. Les commandes envoyées pendant l'absence attendent son retour, et une commande ratée est renvoyée après un redémarrage. Home Assistant ne voit pas les changements faits dans l'app du téléphone : cette option peut donc les écraser."
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "reachable": {
@@ -113,6 +126,9 @@
     },
     "invalid_effect": {
       "message": "Effet inconnu : {effect}. Choisis un effet de la liste."
+    },
+    "not_reachable": {
+      "message": "Le boîtier AppLights ne s'annonce pas. Il est peut-être débranché, hors de portée ou connecté à l'app du téléphone. La commande n'a pas été envoyée."
     }
   }
 }

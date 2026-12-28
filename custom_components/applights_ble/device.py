@@ -64,6 +64,8 @@ CONNECT_RETRY_DELAY = 1.0
 RECOVERY_DELAYS = (30, 60, 120, 300, 600)
 RECOVERY_ON_RETURN = 5
 PENDING_MAX_AGE = timedelta(hours=1)
+# Same limit when the resend option is off: only a command the user just sent is tried again.
+RETRY_MAX_AGE = timedelta(minutes=5)
 # Window of the failure counts shown by the failures sensor.
 STATS_WINDOW = timedelta(hours=24)
 
@@ -193,9 +195,21 @@ class FailureStats:
 class AppLightsDevice:
     """One AppLights controller reached through Home Assistant's Bluetooth stack."""
 
-    def __init__(self, hass: HomeAssistant, address: str, password: str, name: str | None = None) -> None:
-        """Initialize the controller (no connection is made yet)."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        address: str,
+        password: str,
+        name: str | None = None,
+        *,
+        resend: bool = False,
+    ) -> None:
+        """Initialize the controller (no connection is made yet).
+
+        resend is the option that lets old commands and the light state be sent without a new request.
+        """
         self.hass = hass
+        self.resend = resend
         self.address = address.upper()
         self.password = password
         self.name = name
@@ -279,7 +293,10 @@ class AppLightsDevice:
         if self._unavailable_logged:
             self._unavailable_logged = False
             _LOGGER.info("AppLights %s is advertising again", self.address)
-            if self.pending is not None:
+            if not self.resend:
+                # The phone app may have been used during the gap: send nothing nobody just asked for.
+                self.pending = None
+            elif self.pending is not None:
                 # The latest state asked for: it holds however long the controller was away, just as
                 # the state sent again below. Its age counts from now.
                 self.pending = replace(self.pending, when=dt_util.utcnow())
@@ -299,6 +316,8 @@ class AppLightsDevice:
         if not self._unavailable_logged:
             self._unavailable_logged = True
             _LOGGER.info("AppLights %s stopped advertising (unplugged or out of range)", self.address)
+            if not self.resend:
+                self.pending = None
             if not self._closed:
                 # A link BlueZ kept open (after an adapter crash, for one) silences the controller.
                 self.hass.async_create_background_task(
@@ -507,7 +526,7 @@ class AppLightsDevice:
     def pending_restore(self) -> dict[str, Any] | None:
         """Return the pending light state to save across a restart, with its time, if any."""
         pending = self.pending
-        if pending is None or pending.restore is None:
+        if not self.resend or pending is None or pending.restore is None:
             return None
         if dt_util.utcnow() - pending.when > PENDING_MAX_AGE:
             return None
@@ -533,6 +552,18 @@ class AppLightsDevice:
         _LOGGER.info("AppLights %s is not advertising, %s waits for its return", self.address, label)
         self.async_set_pending(run, label=label, restore=restore)
         self._record(RESULT_WAITING, label, None)
+
+    @callback
+    def async_refuse_command(self, label: str) -> None:
+        """Record a command asked for while the controller is silent, which is not kept.
+
+        The background checks still look for a link that keeps the controller silent.
+        """
+        self.connection_ok = False
+        self._failures.append(dt_util.utcnow())
+        self._record(RESULT_ERROR, label, "Controller is not advertising or is out of range")
+        if self._cancel_recovery is None and not self._recovery_running:
+            self._schedule_recovery()
 
     @property
     def next_recovery_delay(self) -> int:
@@ -581,7 +612,8 @@ class AppLightsDevice:
 
     def _take_pending(self) -> PendingCommand | None:
         pending, self.pending = self.pending, None
-        if pending is not None and dt_util.utcnow() - pending.when > PENDING_MAX_AGE:
+        max_age = PENDING_MAX_AGE if self.resend else RETRY_MAX_AGE
+        if pending is not None and dt_util.utcnow() - pending.when > max_age:
             _LOGGER.debug("AppLights %s: dropping %s, too old to send again", self.address, pending.label)
             return None
         return pending

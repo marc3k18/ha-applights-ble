@@ -44,12 +44,16 @@ class AppLightsEntity(Entity):
         """Run a command and turn its errors into translated Home Assistant errors.
 
         A command that fails for lack of connection is kept and sent again, state included,
-        once the controller answers; a newer command replaces it. A command for a silent controller
-        is kept the same way, without an error. restore, the wanted state, keeps it across a restart
-        of Home Assistant.
+        once the controller answers, for a few minutes; a newer command replaces it. A command for a
+        silent controller fails right away and is not kept. With the resend option, a failed command
+        is kept longer, a command for a silent controller waits for its return without an error, and
+        restore, the wanted state, keeps either across a restart of Home Assistant.
         """
         command_id = self._device.async_new_command()
         if self._device.silent:
+            if not self._device.resend:
+                self._device.async_refuse_command(label)
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_reachable")
             self._device.async_hold_command(action, label, restore)
             return
         # Shielded as a whole: when the script that sent the command is stopped, the command still
