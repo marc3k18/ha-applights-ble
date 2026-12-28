@@ -126,7 +126,7 @@ async def test_old_failed_command_is_dropped_but_connection_is_checked(
 ) -> None:
     await _fail_off(hass)
     device: AppLightsDevice = setup_entry.runtime_data
-    with patch("custom_components.applights_ble.device.PENDING_MAX_AGE", timedelta(seconds=0)):
+    with patch("custom_components.applights_ble.device.RETRY_MAX_AGE", timedelta(seconds=0)):
         await _advance(hass, 31)
     assert _programs(mock_client) == []
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
@@ -166,6 +166,7 @@ async def test_probe_failure_is_retried(
     assert device.next_recovery_delay == 60
 
 
+@pytest.mark.resend
 async def test_no_attempt_while_not_advertising_then_soon_after_return(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -287,6 +288,7 @@ async def test_background_failures_are_not_warnings(
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
+@pytest.mark.resend
 async def test_controller_back_from_a_power_cut_gets_its_state_again(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -308,6 +310,7 @@ async def test_controller_back_from_a_power_cut_gets_its_state_again(
     assert device.pending is None
 
 
+@pytest.mark.resend
 async def test_light_shown_off_is_left_alone_after_a_power_cut(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -415,6 +418,7 @@ async def test_command_during_recovery_keeps_its_own_attempts(
     assert device.stats.failures == 2
 
 
+@pytest.mark.resend
 async def test_links_left_open_are_closed_while_the_controller_is_silent(
     hass: HomeAssistant,
     setup_entry: MockConfigEntry,

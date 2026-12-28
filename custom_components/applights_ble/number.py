@@ -53,7 +53,7 @@ class AppLightsSpeed(AppLightsEntity, NumberEntity, RestoreEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Send the speed; a failed speed is sent again once the controller answers."""
-        await self._async_run(lambda: self._async_set_speed(value))
+        await self._async_run(lambda: self._async_set_speed(value), label=f"SPEED {int(value)}")
 
     async def _async_set_speed(self, value: float) -> None:
         await self._device.set_speed(int(value))

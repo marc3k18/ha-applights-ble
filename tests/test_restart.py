@@ -53,6 +53,7 @@ async def setup_entry(hass: HomeAssistant, mock_config_entry: MockConfigEntry) -
         yield mock_config_entry
 
 
+@pytest.mark.resend
 async def test_failed_command_is_saved_with_the_light(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -64,6 +65,7 @@ async def test_failed_command_is_saved_with_the_light(
     assert saved["label"] == "OFF"
 
 
+@pytest.mark.resend
 async def test_failed_command_is_sent_again_after_restart(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -83,6 +85,7 @@ async def test_failed_command_is_sent_again_after_restart(
     assert hass.states.get(LIGHT).state == STATE_OFF
 
 
+@pytest.mark.resend
 async def test_turn_on_is_restored_with_its_effect(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -111,6 +114,7 @@ async def test_turn_on_is_restored_with_its_effect(
         None,
     ],
 )
+@pytest.mark.resend
 async def test_old_or_invalid_pending_is_ignored(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_client: MagicMock, pending: dict | None
 ) -> None:

@@ -10,7 +10,7 @@ from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.applights_ble.const import DOMAIN
+from custom_components.applights_ble.const import CONF_RESEND, DOMAIN
 from custom_components.applights_ble.protocol import transform
 
 ADDRESS = "88:C2:55:AE:20:5F"
@@ -63,12 +63,15 @@ def no_connect_retry_delay() -> Generator[None]:
 
 
 @pytest.fixture
-def mock_config_entry() -> MockConfigEntry:
+def mock_config_entry(request: pytest.FixtureRequest) -> MockConfigEntry:
+    """Return a controller; tests marked "resend" turn the resend option on."""
+    options = {CONF_RESEND: True} if request.node.get_closest_marker("resend") else {}
     return MockConfigEntry(
         domain=DOMAIN,
         title="AppLights 205F",
         unique_id=ADDRESS,
         data={CONF_ADDRESS: ADDRESS, CONF_PASSWORD: "000000"},
+        options=options,
     )
 
 

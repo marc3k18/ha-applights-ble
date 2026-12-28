@@ -10,6 +10,11 @@ MODEL = "AppLights Strings"
 
 DEFAULT_PASSWORD = "000000"
 
+# Option, off by default: let Home Assistant send light commands on its own long after they were asked
+# for (state after a gap, failed command after a restart, command asked for while the controller was
+# silent). It cannot see what the phone app did in the meantime, so this can overwrite it.
+CONF_RESEND = "resend"
+
 # Seconds the connection stays open after a command. The Holiday script sends each scene twice,
 # about 28 to 30 s apart: 45 s keeps the second send on the same link.
 IDLE_HOLD = 45

@@ -75,16 +75,17 @@ internally. The integration detects them and ignores the password you enter.
 - Commands always run to their end, even when the script that sent them is stopped, so no
   half-open Bluetooth link is left behind. The light state follows, and a command that fails that
   way is caught up like any other.
-- The latest command wins: a light command sent while the controller is silent (unplugged, out of
-  range, adapter crash) waits for its return instead of being lost, and an older failed command is
-  never sent again after a newer one.
+- The latest command wins: an older failed command is never sent again after a newer one.
+- A command sent while the controller is silent (unplugged, out of range, connected to the phone
+  app) fails with a clear error. It is not kept, unless you turn on the option below.
 - Automatic recovery: when a controller stops answering but still advertises, the integration
   reconnects in the background (after 30 s, 1 min, 2 min, 5 min, then every 10 min, and 5 s
-  after it comes back in range). The last failed light command, if under an hour old, is then sent
-  again and the light state updated. Any newer command replaces it. A command sent while a
+  after it comes back in range). A command that just failed (under 5 minutes ago) is then sent
+  again and the light state updated. Any newer command replaces it, and it is dropped if the
+  controller stops advertising in the meantime. A command sent while a
   background attempt runs still gets its three attempts and its immediate second try.
-- Kept across restarts: a light command that failed (under an hour old) is saved with the light
-  state when Home Assistant stops, and sent again once the controller answers after the restart.
+- Nothing old is sent on its own: Home Assistant does not replay the light state or an old command
+  by default. An [option](#options) turns this on.
 - Silent controller freed: when a controller that failed stops advertising, the integration looks
   for a Bluetooth link the adapter kept open to it (this happens after the adapter crashes) and
   closes it, then checks again on the same schedule. Without this, the controller stays silent
@@ -92,8 +93,6 @@ internally. The integration detects them and ignores the password you enter.
 - Clean stop: when Home Assistant stops, the connection is closed, even one still in progress, so
   the controller is not left connected to the adapter (a connected controller does not advertise).
   No new connection starts once the stop or a reload has begun.
-- Back from a power cut: when a controller advertises again after a gap, a light shown on gets its
-  effect sent again, unless a newer command is waiting. A light shown off is left alone.
 - Failures sensor: failed commands of the last 24 hours, with how many the immediate retry saved and
   how many the background recovery caught up.
 - Firmware version on the device page.
@@ -142,6 +141,24 @@ repository of type **Integration** in HACS.
 If the password is changed later in the phone app, Home Assistant asks for the new one, even when
 a background attempt is the first to find out.
 
+## Options
+
+Go to **Settings > Devices & services > AppLights Bluetooth**, then select **Configure** on a controller.
+
+**Send the light state again automatically** (off by default) lets Home Assistant send light
+commands without a new request:
+
+- When a controller advertises again after a gap (a power cut, for example), a light shown on gets
+  its last effect and brightness sent again. A light shown off is left alone.
+- A command sent while the controller is silent waits for its return, however long that takes,
+  instead of failing.
+- A failed command is tried again for up to an hour instead of 5 minutes, including after a
+  restart of Home Assistant.
+
+Home Assistant does not see changes made with the phone app, and a controller stops advertising
+while the app is connected. With this option on, Home Assistant can therefore overwrite what you just
+set in the app. Leave it off if you use the app; turn it on if Home Assistant alone controls the lights.
+
 ## Entities
 
 Each controller becomes one device named `AppLights XXXX` (the last four characters of its
@@ -151,7 +168,7 @@ Bluetooth address). Rename it to anything you like.
 | --- | --- | --- |
 | Light | `light.applights_205f` | On, off, effect, and color or brightness depending on the product |
 | Speed | `number.applights_205f_speed` | Effect speed, 1 to 10 (Super Spot Lights and Halloween Spot Lights only; unavailable while the controller is not seen) |
-| Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password), `Error` or `Waiting` (controller silent, sent on its return), with the command and the error as attributes |
+| Last command | `sensor.applights_205f_last_command` | `Received`, `Rejected` (wrong password), `Error` or `Waiting` (controller silent, sent on its return; only with the option on), with the command and the error as attributes |
 | Last command time | `sensor.applights_205f_last_command_time` | When the last command was sent (diagnostic) |
 | Failures (24 h) | `sensor.applights_205f_failures_24_h` | Commands that failed in the last 24 hours, with `retried` (saved by the immediate second try), `recovered`, `last_failure` and `last_recovery` attributes (diagnostic, counts start again at each restart) |
 | Signal strength | `sensor.applights_205f_signal_strength` | Bluetooth signal, 0 to 100 % in steps of 5 % (diagnostic) |
@@ -170,7 +187,7 @@ when the failure counts change. The RSSI sensor follows the same rhythm.
 
 Home Assistant marks a Bluetooth device as gone after a few minutes without advertisements. At
 that point Reachable turns off and a line is written to the log. The light stays available with its
-last known state, because Home Assistant drops the commands sent to an unavailable light: use
+last known state, because Home Assistant silently drops the commands sent to an unavailable light: use
 Reachable, not the light, to know whether a controller is gone.
 Another line is logged when the controller comes back.
 

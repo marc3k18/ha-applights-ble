@@ -44,6 +44,19 @@
       "reauth_successful": "Password updated."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "data": {
+          "resend": "Send the light state again automatically"
+        },
+        "data_description": {
+          "resend": "When a controller comes back after a gap, send its last effect again. Commands sent while it is away wait for its return, and a failed command is sent again after a restart. Home Assistant does not see changes made in the phone app, so this can overwrite them."
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "reachable": {
@@ -113,6 +126,9 @@
     },
     "invalid_effect": {
       "message": "Unknown effect: {effect}. Pick an effect from the list."
+    },
+    "not_reachable": {
+      "message": "The AppLights controller is not advertising. It may be unplugged, out of range or connected to the phone app. The command was not sent."
     }
   }
 }
