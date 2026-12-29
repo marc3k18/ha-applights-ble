@@ -4,7 +4,8 @@ from typing import Any
 
 from homeassistant.components import bluetooth
 from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_PASSWORD
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from . import AppLightsConfigEntry
@@ -16,11 +17,23 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: AppLightsConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for one controller."""
+    data = {
+        "entry": async_redact_data(dict(entry.data), TO_REDACT),
+        "options": dict(entry.options),
+        "state": entry.state.value,
+        "reason": entry.reason,
+        "reachability": bluetooth.async_address_reachability_diagnostics(
+            hass, entry.data[CONF_ADDRESS].upper(), bluetooth.BluetoothReachabilityIntent.CONNECTION
+        ),
+    }
+    if entry.state is not ConfigEntryState.LOADED:
+        # A silent controller at startup: no device yet, but this is when the download helps most.
+        return data
+
     device = entry.runtime_data
     status = device.status
     stats = device.stats
-    return {
-        "entry": async_redact_data(dict(entry.data), TO_REDACT),
+    return data | {
         "bluetooth_name": device.name,
         "product": device.product.model,
         "product_tested": device.product.tested,
@@ -44,9 +57,6 @@ async def async_get_config_entry_diagnostics(
             "last_failure": stats.last_failure.isoformat() if stats.last_failure else None,
             "last_recovery": stats.last_recovery.isoformat() if stats.last_recovery else None,
         },
-        "reachability": bluetooth.async_address_reachability_diagnostics(
-            hass, device.address, bluetooth.BluetoothReachabilityIntent.CONNECTION
-        ),
         "last_command": {
             "result": status.result,
             "command": status.command,
