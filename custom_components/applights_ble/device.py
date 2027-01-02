@@ -37,6 +37,7 @@ from .protocol import (
     VERSION_UUID,
     WRITE_UUID,
     brightness_payload,
+    challenge_block,
     challenge_from_manufacturer_data,
     login_payload,
     plain_payload,
@@ -47,7 +48,18 @@ from .protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# The login is written again on the same link while the controller stays silent, as in the app (three
+# writes, 1.5 s apart); LOGIN_TIMEOUT is the wait for an answer in all.
 LOGIN_TIMEOUT = 5
+LOGIN_WRITES = 3
+LOGIN_RESEND_DELAY = 1.5
+# Pauses of the app after service discovery and after the subscription.
+DISCOVERY_PAUSE = 0.2
+SUBSCRIBE_PAUSE = 0.1
+# The anti-replay byte changes from one connection to the next. Right after a connection, the latest
+# advertisement Home Assistant holds can still carry the old one: wait this long for a new one.
+CHALLENGE_WAIT = 3.0
+CHALLENGE_POLL = 0.25
 # A command that fails once the link is up (no answer to the login, GATT error) gets a second
 # try right away on a new link, after this pause. Most such failures do not happen twice.
 RETRY_DELAY = 1.0
@@ -63,6 +75,9 @@ CONNECT_RETRY_DELAY = 1.0
 # Background recovery of a controller that stopped answering while still advertising.
 RECOVERY_DELAYS = (30, 60, 120, 300, 600)
 RECOVERY_ON_RETURN = 5
+# With the keep connected option, a link that dropped sooner than this counts as unstable: the next
+# connection waits longer each time, so a controller that keeps hanging up is not hammered.
+STABLE_LINK = timedelta(minutes=10)
 PENDING_MAX_AGE = timedelta(hours=1)
 # Same limit when the resend option is off: only a command the user just sent is tried again.
 RETRY_MAX_AGE = timedelta(minutes=5)
@@ -203,13 +218,16 @@ class AppLightsDevice:
         name: str | None = None,
         *,
         resend: bool = False,
+        keep_connected: bool = False,
     ) -> None:
         """Initialize the controller (no connection is made yet).
 
         resend is the option that lets old commands and the light state be sent without a new request.
+        keep_connected is the option that holds the connection open instead of closing it when idle.
         """
         self.hass = hass
         self.resend = resend
+        self.keep_connected = keep_connected
         self.address = address.upper()
         self.password = password
         self.name = name
@@ -220,12 +238,15 @@ class AppLightsDevice:
         self.connection_ok: bool | None = None
         self._client: BleakClientWithServiceCache | None = None
         self._challenge: int | None = None
+        self._used_challenges: deque[bytes] = deque(maxlen=8)
+        self._link_since: datetime | None = None
+        self._unstable_links = 0
         self._lock = asyncio.Lock()
         self._cancel_idle_timer: CALLBACK_TYPE | None = None
         self._login_future: asyncio.Future[bytes] | None = None
         self._listeners: list[Callable[[], None]] = []
         self._unavailable_logged = False
-        self._last_snapshot: tuple[bool, int | None, FailureStats] | None = None
+        self._last_snapshot: tuple[bool, bool, int | None, FailureStats] | None = None
         self.pending: PendingCommand | None = None
         self._command_id = 0
         # Called when a background attempt finds that the password was changed.
@@ -282,7 +303,7 @@ class AppLightsDevice:
     @callback
     def async_refresh(self) -> None:
         """Write state only when presence, signal (in steps of 5 %) or the failure counts changed."""
-        snapshot = (self.advertising, rssi_to_percent(self.rssi), self.stats)
+        snapshot = (self.advertising, self.connected, rssi_to_percent(self.rssi), self.stats)
         if snapshot != self._last_snapshot:
             self._last_snapshot = snapshot
             self.async_notify_listeners()
@@ -304,7 +325,7 @@ class AppLightsDevice:
                 # Back from a power cut: the controller runs its own last program, which may not be
                 # the one Home Assistant shows. Send the light's state again.
                 self.pending = PendingCommand("RESYNC", action, dt_util.utcnow())
-            if self.connection_ok is False or self.pending is not None:
+            if self._needs_recovery:
                 # Back in range: try again soon instead of waiting for the backoff.
                 self._recovery_step = 0
                 self._schedule_recovery(RECOVERY_ON_RETURN)
@@ -313,6 +334,10 @@ class AppLightsDevice:
     @callback
     def async_handle_unavailable(self) -> None:
         """Handle the controller no longer advertising."""
+        if self.keep_connected and self.connected:
+            # Expected: a connected controller does not advertise. _on_disconnect takes over.
+            self.async_refresh()
+            return
         if not self._unavailable_logged:
             self._unavailable_logged = True
             _LOGGER.info("AppLights %s stopped advertising (unplugged or out of range)", self.address)
@@ -349,12 +374,27 @@ class AppLightsDevice:
     @property
     def silent(self) -> bool:
         """Return True if no command can be sent now: not advertising, and no open connection."""
-        return not self.advertising and (self._client is None or not self._client.is_connected)
+        return not self.advertising and not self.connected
+
+    @property
+    def connected(self) -> bool:
+        """Return True while our own connection is open."""
+        return self._client is not None and self._client.is_connected
+
+    @property
+    def _wants_link(self) -> bool:
+        """Return True if the connection should be open and is not."""
+        return self.keep_connected and not self._closed and not self.connected
+
+    @property
+    def _needs_recovery(self) -> bool:
+        """Return True if a background attempt has something to do."""
+        return self.connection_ok is False or self.pending is not None or self._wants_link
 
     @property
     def reachable(self) -> bool:
-        """Return True if advertising and the last connection did not fail."""
-        return self.advertising and self.connection_ok is not False
+        """Return True if advertising or connected, and the last connection did not fail."""
+        return not self.silent and self.connection_ok is not False
 
     @property
     def rssi(self) -> int | None:
@@ -606,7 +646,7 @@ class AppLightsDevice:
             self._recoveries.append(dt_util.utcnow())
         self.connection_ok = True
         self._recovery_step = 0
-        if self._cancel_recovery is not None and self.pending is None:
+        if self._cancel_recovery is not None and self.pending is None and not self._wants_link:
             self._cancel_recovery()
             self._cancel_recovery = None
 
@@ -621,18 +661,17 @@ class AppLightsDevice:
     async def _async_recover(self, _now: datetime | None = None) -> None:
         """Reconnect a controller that stopped answering, then send the failed command again."""
         self._cancel_recovery = None
-        if self._closed:
+        if self._closed or not self._needs_recovery:
             return
-        if not self.advertising:
+        if self.silent:
             # Unplugged, out of range, or held silent by a link BlueZ kept open: close such links
             # and check again later. Its next advertisement starts a new attempt right away.
-            if self.connection_ok is False or self.pending is not None:
-                await self._async_release_links()
-                self._recovery_step += 1
-                self._schedule_recovery()
+            await self._async_release_links()
+            self._recovery_step += 1
+            self._schedule_recovery()
             return
         pending = self._take_pending()
-        if self.connection_ok is not False and pending is None:
+        if pending is None and not self._needs_recovery:
             return
         command_id = self._command_id
         self._recovery_running = True
@@ -656,13 +695,22 @@ class AppLightsDevice:
             self._schedule_recovery()
         else:
             self._mark_answering()
+            if self._wants_link:
+                # Dropped again before this attempt was over.
+                self._schedule_recovery(self._relink_delay())
         finally:
             _RECOVERING.reset(token)
             self._recovery_running = False
             self.async_notify_listeners()
 
+    @callback
+    def async_start(self) -> None:
+        """Open the connection soon after the setup when it is to be kept open."""
+        if self._wants_link and self._cancel_recovery is None:
+            self._schedule_recovery(RECOVERY_ON_RETURN)
+
     async def _async_probe(self) -> None:
-        """Connect and log in without sending a command; the link then idles out as usual."""
+        """Connect and log in without sending a command; the link then idles out unless kept open."""
         await self.async_shielded(self._probe_locked())
 
     async def _probe_locked(self) -> None:
@@ -704,20 +752,17 @@ class AppLightsDevice:
         attempts = PROBE_ATTEMPTS if _RECOVERING.get() else CONNECT_ATTEMPTS
         attempt = 1
         while True:
+            await self._async_wait_challenge()
             # One connection at a time across controllers, but only for one attempt: between two
             # attempts, the other controllers get their turn.
             async with _connect_lock(self.hass):
                 self._raise_if_closed()
                 # Mode 3 controllers expect the anti-replay byte from their latest advertisement,
                 # read again for each attempt.
-                info = self._service_info()
-                challenge = (
-                    None
-                    if info is None
-                    else challenge_from_manufacturer_data(info.manufacturer_data, self.address)
-                )
+                data = self._manufacturer_data()
+                challenge = challenge_from_manufacturer_data(data, self.address)
                 try:
-                    client = await self._async_open(challenge)
+                    client = await self._async_open(challenge, challenge_block(data, self.address))
                     break
                 except AppLightsConnectError:
                     if attempt >= attempts:
@@ -732,15 +777,45 @@ class AppLightsDevice:
             self._raise_if_closed()
         self._client = client
         self._challenge = challenge
+        self._link_since = dt_util.utcnow()
         if self.firmware is None:
             await self._async_read_firmware(client)
         return client
 
-    async def _async_open(self, challenge: int | None) -> BleakClientWithServiceCache:
+    def _manufacturer_data(self) -> dict[int, bytes]:
+        """Return the advertised data to log in with, one not used by an earlier connection if any.
+
+        Home Assistant keeps the advertisement of one adapter or proxy; another may have heard the
+        controller more recently.
+        """
+        info = self._service_info()
+        latest = {} if info is None else info.manufacturer_data
+        block = challenge_block(latest, self.address)
+        if info is not None and block in self._used_challenges:
+            for seen in bluetooth.async_scanner_devices_by_address(self.hass, self.address, connectable=True):
+                data = seen.advertisement.manufacturer_data
+                other = challenge_block(data, self.address)
+                heard = seen.scanner.discovered_device_timestamps.get(self.address, 0)
+                if other is not None and other not in self._used_challenges and heard > info.time:
+                    return data
+        return latest
+
+    async def _async_wait_challenge(self) -> None:
+        """Wait a little for an advertisement newer than the last connection (mode 3 only)."""
+        for _ in range(round(CHALLENGE_WAIT / CHALLENGE_POLL)):
+            block = challenge_block(self._manufacturer_data(), self.address)
+            if block is None or block not in self._used_challenges:
+                return
+            await asyncio.sleep(CHALLENGE_POLL)
+        _LOGGER.debug("AppLights %s: no newer advertisement, using the last one", self.address)
+
+    async def _async_open(self, challenge: int | None, block: bytes | None) -> BleakClientWithServiceCache:
         """Make one connection attempt and log in. Runs under the shared connection lock."""
         # A link the adapter kept from an earlier session would be reused and never answer the login.
         await async_close_stale_links(self.address, report=not _RECOVERING.get())
         client = await self._async_connect(use_cache=True)
+        if block is not None and block not in self._used_challenges:
+            self._used_challenges.append(block)
         if client.services.get_characteristic(WRITE_UUID) is None:
             _LOGGER.debug("AppLights %s: cached services incomplete, rediscovering", self.address)
             with contextlib.suppress(Exception):
@@ -816,6 +891,7 @@ class AppLightsDevice:
         self._challenge = challenge
         self.plain = await self._async_detect_plain(client)
         self._login_future = asyncio.get_running_loop().create_future()
+        await asyncio.sleep(DISCOVERY_PAUSE)
         for uuid in NOTIFY_UUIDS:
             char = client.services.get_characteristic(uuid)
             if char is not None and "notify" in char.properties:
@@ -824,11 +900,18 @@ class AppLightsDevice:
             login = PLAIN_LOGIN
         else:
             login = transform(login_payload(self.password), self.address, challenge)
-        await client.write_gatt_char(WRITE_UUID, login, response=True)
-        try:
-            answer = await asyncio.wait_for(self._login_future, LOGIN_TIMEOUT)
-        except TimeoutError as err:
-            raise AppLightsLoginTimeout("No answer to the login") from err
+        await asyncio.sleep(SUBSCRIBE_PAUSE)
+        # The last write gets what is left of LOGIN_TIMEOUT.
+        last_wait = max(0, LOGIN_TIMEOUT - LOGIN_RESEND_DELAY * (LOGIN_WRITES - 1))
+        for remaining in reversed(range(LOGIN_WRITES)):
+            await client.write_gatt_char(WRITE_UUID, login, response=True)
+            await asyncio.wait([self._login_future], timeout=LOGIN_RESEND_DELAY if remaining else last_wait)
+            if self._login_future.done():
+                break
+            _LOGGER.debug("AppLights %s: no answer to the login, %s writes left", self.address, remaining)
+        else:
+            raise AppLightsLoginTimeout("No answer to the login")
+        answer = self._login_future.result()
         if self.plain:
             if answer[:2] != PLAIN_LOGIN_ACCEPTED:
                 raise AppLightsError(f"Unexpected login answer: {answer.hex(' ')}")
@@ -848,11 +931,34 @@ class AppLightsDevice:
         if self._client is client:
             self._client = None
             self._cancel_idle()
+            if self._wants_link:
+                self._async_link_lost()
+
+    @callback
+    def _async_link_lost(self) -> None:
+        """Plan a new connection after the one to keep open dropped."""
+        age = None if self._link_since is None else dt_util.utcnow() - self._link_since
+        self._unstable_links = self._unstable_links + 1 if age is not None and age < STABLE_LINK else 0
+        _LOGGER.debug("AppLights %s: connection lost after %s", self.address, age)
+        if self._cancel_recovery is None and not self._recovery_running:
+            self._schedule_recovery(self._relink_delay())
+        if not self.advertising:
+            # Home Assistant already reported it gone while we were connected.
+            self.async_handle_unavailable()
+        self.async_refresh()
+
+    def _relink_delay(self) -> float:
+        """Return the pause before the next connection, longer after each link that did not last."""
+        if not self._unstable_links:
+            return RECOVERY_ON_RETURN
+        return RECOVERY_DELAYS[min(self._unstable_links, len(RECOVERY_DELAYS)) - 1]
 
     def _schedule_idle(self) -> None:
         if self._closed:
             return
         self._cancel_idle()
+        if self.keep_connected:
+            return
         self._cancel_idle_timer = async_call_later(self.hass, IDLE_HOLD, self._async_idle_timeout)
 
     async def _async_idle_timeout(self, _now: datetime) -> None:

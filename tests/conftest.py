@@ -10,7 +10,7 @@ from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.applights_ble.const import CONF_RESEND, DOMAIN
+from custom_components.applights_ble.const import CONF_KEEP_CONNECTED, CONF_RESEND, DOMAIN
 from custom_components.applights_ble.protocol import transform
 
 ADDRESS = "88:C2:55:AE:20:5F"
@@ -57,15 +57,26 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 @pytest.fixture(autouse=True)
 def no_connect_retry_delay() -> Generator[None]:
-    """No pause between two connection attempts in tests."""
-    with patch("custom_components.applights_ble.device.CONNECT_RETRY_DELAY", 0):
+    """No pause between two connection attempts, nor inside the login, in tests."""
+    device = "custom_components.applights_ble.device"
+    with (
+        patch(f"{device}.CONNECT_RETRY_DELAY", 0),
+        patch(f"{device}.DISCOVERY_PAUSE", 0),
+        patch(f"{device}.SUBSCRIBE_PAUSE", 0),
+        patch(f"{device}.LOGIN_RESEND_DELAY", 0),
+        patch(f"{device}.CHALLENGE_WAIT", 0),
+    ):
         yield
 
 
 @pytest.fixture
 def mock_config_entry(request: pytest.FixtureRequest) -> MockConfigEntry:
-    """Return a controller; tests marked "resend" turn the resend option on."""
-    options = {CONF_RESEND: True} if request.node.get_closest_marker("resend") else {}
+    """Return a controller; tests marked "resend" or "keep_connected" turn that option on."""
+    options = {
+        option: True
+        for option in (CONF_RESEND, CONF_KEEP_CONNECTED)
+        if request.node.get_closest_marker(option)
+    }
     return MockConfigEntry(
         domain=DOMAIN,
         title="AppLights 205F",

@@ -34,13 +34,23 @@ def advertisement_marker(address: str) -> int:
     return (1 - int(value / 2)) & 255
 
 
-def challenge_from_manufacturer_data(manufacturer_data: dict[int, bytes], address: str) -> int | None:
-    """Anti-replay byte (mode 3) when the advertisement carries one, else None (mode 2)."""
+def challenge_block(manufacturer_data: dict[int, bytes], address: str) -> bytes | None:
+    """Return the six anti-replay bytes (mode 3) of the advertisement, else None (mode 2).
+
+    The controller picks new ones from one connection to the next.
+    """
     marker = advertisement_marker(address)
     for data in manufacturer_data.values():
         if len(data) == 11 and data[4] == marker:
-            return data[5 + ((data[4] ^ data[5]) % 6)]
+            return bytes(data[5:])
     return None
+
+
+def challenge_from_manufacturer_data(manufacturer_data: dict[int, bytes], address: str) -> int | None:
+    """Anti-replay byte (mode 3) when the advertisement carries one, else None (mode 2)."""
+    if (block := challenge_block(manufacturer_data, address)) is None:
+        return None
+    return block[(advertisement_marker(address) ^ block[0]) % 6]
 
 
 def is_applights_advertisement(manufacturer_data: dict[int, bytes], address: str) -> bool:

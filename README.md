@@ -70,8 +70,13 @@ internally. The integration detects them and ignores the password you enter.
   a scene twice, about 30 s apart, reuses the same link), then released for other devices.
 - Up to three connection attempts per command. Controllers connect one at a time, but a
   controller that does not answer gives the others their turn between its attempts.
+- Login as in the phone app: a controller that does not answer the password gets it again on the same
+  link, up to three times in 5 seconds, before the link is closed.
+- Controllers with an anti-replay byte in their advertisement: a new connection waits up to 3 seconds
+  for an advertisement newer than the last connection.
 - Immediate second try: a command that fails once the link is up (no answer to the login, GATT
   error) is sent again right away on a new link.
+- Connection kept open like the phone app, if you turn on that [option](#options).
 - Commands always run to their end, even when the script that sent them is stopped, so no
   half-open Bluetooth link is left behind. The light state follows, and a command that fails that
   way is caught up like any other.
@@ -158,6 +163,19 @@ commands without a new request:
 Home Assistant does not see changes made with the phone app, and a controller stops advertising
 while the app is connected. With this option on, Home Assistant can therefore overwrite what you just
 set in the app. Leave it off if you use the app; turn it on if Home Assistant alone controls the lights.
+
+**Keep the connection open** (off by default) makes Home Assistant work like the phone app: it connects
+once, stays connected and reconnects after a drop, instead of closing the connection 45 seconds after
+each command. Try it if your controllers stop answering until they are unplugged.
+
+- Each controller uses one connection slot of your Bluetooth adapter or proxy all the time. An ESPHome
+  proxy has three by default.
+- The phone app most likely cannot connect while this is on: a controller accepts one connection at a time.
+- A connected controller does not advertise. It stays reachable, but its signal strength becomes unknown.
+- If the connection drops, Home Assistant makes a new one after 5 seconds. When connections keep
+  dropping within 10 minutes, the pause grows from 30 seconds to 10 minutes.
+- Connecting sends no light command. With the option above also on, the light state is sent again when
+  a controller comes back after its connection dropped.
 
 ## Entities
 

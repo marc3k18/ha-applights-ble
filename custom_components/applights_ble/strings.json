@@ -49,10 +49,12 @@
       "init": {
         "title": "Options",
         "data": {
-          "resend": "Send the light state again automatically"
+          "resend": "Send the light state again automatically",
+          "keep_connected": "Keep the connection open"
         },
         "data_description": {
-          "resend": "When a controller comes back after a gap, send its last effect again. Commands sent while it is away wait for its return, and a failed command is sent again after a restart. Home Assistant does not see changes made in the phone app, so this can overwrite them."
+          "resend": "When a controller comes back after a gap, send its last effect again. Commands sent while it is away wait for its return, and a failed command is sent again after a restart. Home Assistant does not see changes made in the phone app, so this can overwrite them.",
+          "keep_connected": "Like the phone app: connect once, stay connected and reconnect after a drop, instead of closing the connection 45 seconds after each command. Each controller uses one connection slot of your Bluetooth adapter or proxy all the time. The phone app most likely cannot connect while this is on, and the signal strength is unknown while connected."
         }
       }
     }

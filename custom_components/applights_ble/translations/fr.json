@@ -49,10 +49,12 @@
       "init": {
         "title": "Options",
         "data": {
-          "resend": "Renvoyer l'état de la lumière automatiquement"
+          "resend": "Renvoyer l'état de la lumière automatiquement",
+          "keep_connected": "Garder la connexion ouverte"
         },
         "data_description": {
-          "resend": "Quand un boîtier revient après une absence, son dernier effet est renvoyé. Les commandes envoyées pendant l'absence attendent son retour, et une commande ratée est renvoyée après un redémarrage. Home Assistant ne voit pas les changements faits dans l'app du téléphone : cette option peut donc les écraser."
+          "resend": "Quand un boîtier revient après une absence, son dernier effet est renvoyé. Les commandes envoyées pendant l'absence attendent son retour, et une commande ratée est renvoyée après un redémarrage. Home Assistant ne voit pas les changements faits dans l'app du téléphone : cette option peut donc les écraser.",
+          "keep_connected": "Comme l'app du téléphone : se connecter une fois, rester connecté et se reconnecter après une coupure, au lieu de fermer la connexion 45 secondes après chaque commande. Chaque boîtier occupe en permanence une place de connexion de l'adaptateur ou du proxy Bluetooth. L'app du téléphone ne peut probablement pas se connecter pendant ce temps, et la force du signal est inconnue tant que la connexion est ouverte."
         }
       }
     }

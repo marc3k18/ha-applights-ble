@@ -397,4 +397,9 @@ async def test_speed_unavailable_while_not_advertising(
         entry.runtime_data.async_handle_unavailable()
         await hass.async_block_till_done()
         assert hass.states.get(speed).state == STATE_UNAVAILABLE
+        # Connected: it does not advertise, but takes commands.
+        entry.runtime_data._client = mock_client
+        entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(speed).state != STATE_UNAVAILABLE
     assert await hass.config_entries.async_unload(entry.entry_id)

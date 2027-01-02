@@ -44,6 +44,8 @@ async def async_get_config_entry_diagnostics(
         "rssi": device.rssi,
         "connection_ok": device.connection_ok,
         "resend": device.resend,
+        "keep_connected": device.keep_connected,
+        "connected": device.connected,
         "recovery": {
             "scheduled": device.recovery_scheduled,
             "next_delay": device.next_recovery_delay,

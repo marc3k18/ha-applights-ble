@@ -15,8 +15,13 @@ DEFAULT_PASSWORD = "000000"
 # silent). It cannot see what the phone app did in the meantime, so this can overwrite it.
 CONF_RESEND = "resend"
 
-# Seconds the connection stays open after a command. The Holiday script sends each scene twice,
-# about 28 to 30 s apart: 45 s keeps the second send on the same link.
+# Option, off by default: keep the connection open and remake it when it drops, as the phone app does
+# while it is open. Each controller then takes one connection slot of an adapter or proxy, and the
+# phone app most likely cannot connect.
+CONF_KEEP_CONNECTED = "keep_connected"
+
+# Seconds the connection stays open after a command, without the option above. The Holiday script sends
+# each scene twice, about 28 to 30 s apart: 45 s keeps the second send on the same link.
 IDLE_HOLD = 45
 REFRESH_INTERVAL = 60  # seconds between signal strength refreshes
 

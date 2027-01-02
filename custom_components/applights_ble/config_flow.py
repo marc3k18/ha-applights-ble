@@ -19,7 +19,7 @@ from homeassistant.helpers.selector import (
 )
 import probatio
 
-from .const import CONF_RESEND, DEFAULT_PASSWORD, DOMAIN
+from .const import CONF_KEEP_CONNECTED, CONF_RESEND, DEFAULT_PASSWORD, DOMAIN
 from .device import AppLightsAuthError, AppLightsDevice, AppLightsError
 from .protocol import SERVICE_UUID, is_applights_advertisement
 
@@ -48,7 +48,7 @@ class AppLightsOptionsFlow(OptionsFlowWithReload):
     """Options of a controller; a change reloads it."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Ask whether old commands may be sent without a new request."""
+        """Ask for the options: old commands sent without a new request, connection kept open."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         return self.async_show_form(
@@ -57,7 +57,10 @@ class AppLightsOptionsFlow(OptionsFlowWithReload):
                 {
                     probatio.Required(
                         CONF_RESEND, default=self.config_entry.options.get(CONF_RESEND, False)
-                    ): BooleanSelector()
+                    ): BooleanSelector(),
+                    probatio.Required(
+                        CONF_KEEP_CONNECTED, default=self.config_entry.options.get(CONF_KEEP_CONNECTED, False)
+                    ): BooleanSelector(),
                 }
             ),
         )
