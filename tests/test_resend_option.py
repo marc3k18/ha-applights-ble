@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, mock_restore_cache_with_extra_data
 
-from custom_components.applights_ble.const import CONF_RESEND
+from custom_components.applights_ble.const import CONF_KEEP_CONNECTED, CONF_RESEND
 from custom_components.applights_ble.device import AppLightsDevice
 
 from .test_latest_command import NEW, OFF, OLD, _call, _sent
@@ -149,9 +149,9 @@ async def test_option_is_off_by_default_and_reloads_the_controller(
     assert setup_entry.runtime_data.resend is False
     result = await hass.config_entries.options.async_init(setup_entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    assert result["data_schema"]({}) == {CONF_RESEND: False}
+    assert result["data_schema"]({}) == {CONF_RESEND: False, CONF_KEEP_CONNECTED: False}
     result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_RESEND: True})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert setup_entry.options == {CONF_RESEND: True}
+    assert setup_entry.options == {CONF_RESEND: True, CONF_KEEP_CONNECTED: False}
     assert setup_entry.runtime_data.resend is True

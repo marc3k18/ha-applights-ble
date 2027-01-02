@@ -39,8 +39,8 @@ class AppLightsSpeed(AppLightsEntity, NumberEntity, RestoreEntity):
 
     @property
     def available(self) -> bool:
-        """Return True while the controller is advertising."""
-        return super().available and self._device.advertising
+        """Return True while a speed can be sent: the controller advertises or is connected."""
+        return super().available and not self._device.silent
 
     async def async_added_to_hass(self) -> None:
         """Restore the last speed sent (the controller cannot report it)."""

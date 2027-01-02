@@ -1,4 +1,4 @@
-"""Reachable sensor: the controller advertises and the last connection worked."""
+"""Reachable sensor: the controller advertises, or is connected, and the last connection worked."""
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
@@ -22,7 +22,7 @@ async def async_setup_entry(
 
 
 class AppLightsReachable(AppLightsEntity, BinarySensorEntity):
-    """On while the controller advertises and its last connection worked."""
+    """On while the controller advertises, or is connected, and its last connection worked."""
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC

@@ -183,14 +183,14 @@ async def test_unanswered_login_reconnects_once(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
     original = mock_client.write_gatt_char.side_effect
-    logins = iter([None])
+    logins = iter([None] * 3)
 
-    async def ignore_first_login(uuid, data, response=True):
+    async def ignore_first_link(uuid, data, response=True):
         if len(data) == 8 and next(logins, "answer") is None:
             return
         await original(uuid, data, response)
 
-    mock_client.write_gatt_char.side_effect = ignore_first_login
+    mock_client.write_gatt_char.side_effect = ignore_first_link
     with (
         patch("custom_components.applights_ble.device.LOGIN_TIMEOUT", 0.01),
         patch("custom_components.applights_ble.device.RETRY_DELAY", 0),
@@ -212,7 +212,26 @@ async def test_unanswered_login_twice_is_an_error(
         await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
     assert hass.states.get(LAST).state == "error"
     logins = [c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]
-    assert len(logins) == 2
+    # Three writes on each of the two links, as in the app.
+    assert len(logins) == 6
+
+
+async def test_silent_login_is_written_again_on_the_same_link(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    original = mock_client.write_gatt_char.side_effect
+    logins = iter([None, None])
+
+    async def answer_third_login(uuid, data, response=True):
+        if len(data) == 8 and next(logins, "answer") is None:
+            return
+        await original(uuid, data, response)
+
+    mock_client.write_gatt_char.side_effect = answer_third_login
+    await hass.services.async_call(LIGHT_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: LIGHT}, blocking=True)
+    assert hass.states.get(LAST).state == "received"
+    assert len([c for c in mock_client.write_gatt_char.call_args_list if len(c.args[1]) == 8]) == 3
+    mock_client.disconnect.assert_not_called()
 
 
 async def test_stale_adapter_links_are_closed_before_connecting(

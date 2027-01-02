@@ -9,7 +9,7 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.event import async_track_time_interval
 
-from .const import CONF_RESEND, DOMAIN, REFRESH_INTERVAL
+from .const import CONF_KEEP_CONNECTED, CONF_RESEND, DOMAIN, REFRESH_INTERVAL
 from .device import AppLightsDevice, async_close_stale_links
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.LIGHT, Platform.NUMBER, Platform.SENSOR]
@@ -34,7 +34,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) ->
     if name is None and (info := bluetooth.async_last_service_info(hass, address.upper(), connectable=True)):
         name = info.name
     device = AppLightsDevice(
-        hass, address, entry.data[CONF_PASSWORD], name, resend=entry.options.get(CONF_RESEND, False)
+        hass,
+        address,
+        entry.data[CONF_PASSWORD],
+        name,
+        resend=entry.options.get(CONF_RESEND, False),
+        keep_connected=entry.options.get(CONF_KEEP_CONNECTED, False),
     )
     device.on_password_rejected = lambda: entry.async_start_reauth(hass)
     entry.runtime_data = device
@@ -71,6 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AppLightsConfigEntry) ->
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    device.async_start()
     return True
 
 
