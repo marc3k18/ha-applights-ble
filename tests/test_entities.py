@@ -169,6 +169,23 @@ async def test_diagnostics_redacts_password(hass: HomeAssistant, setup_entry: Mo
     assert data["reachable"] is True
 
 
+async def test_diagnostics_while_the_controller_is_silent(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    mock_config_entry.add_to_hass(hass)
+    with patch("custom_components.applights_ble.bluetooth.async_ble_device_from_address", return_value=None):
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    with patch(
+        "custom_components.applights_ble.diagnostics.bluetooth.async_address_reachability_diagnostics",
+        return_value="never seen by any scanner",
+    ):
+        data = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    assert data["state"] == "setup_retry"
+    assert data["reachability"] == "never seen by any scanner"
+    assert data["entry"]["password"] == "**REDACTED**"
+    assert "last_command" not in data
+
+
 async def test_connection_held_then_released(
     hass: HomeAssistant, setup_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:

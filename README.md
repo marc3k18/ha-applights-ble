@@ -304,7 +304,7 @@ automation:
   lights for a few seconds also frees them.
 - **A light stays unreachable.** The diagnostics download shows the recovery state and Home
   Assistant's own explanation of why the controller cannot be reached (no connectable adapter,
-  no free connection slot, and so on).
+  no free connection slot, and so on). It also works while the controller is not found at startup.
 - **How stable is a controller?** The `Failures (24 h)` sensor counts the commands that failed in
   the last 24 hours. Its `retried` attribute shows the failures the immediate second try saved, and
   `recovered` the times the background recovery brought the controller back.
